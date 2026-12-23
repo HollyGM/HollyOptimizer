@@ -9,6 +9,31 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Empacotamento público assinado e notarizado para distribuição fora da máquina de desenvolvimento.
 
+## [0.9.0] - 2026-12-23
+
+### Adicionado
+
+- **Vigia do espaço**: com o app fechado, confere o espaço livre a cada hora e mede o disco uma vez por dia. Avisa por notificação quando uma categoria conhecida chega a 10 GB, quando uma categoria ou um aplicativo cresce 10 GB, quando o espaço livre fica abaixo da meta e quando há muito espaço não identificado. No máximo uma notificação por dia. Só mede: nunca apaga nada. O app pergunta uma vez se pode ligar, e há uma chave no Dashboard.
+- **Mapa do espaço** no Dashboard: os 15 maiores itens acima de 1 GB, somados por aplicativo, e quanto do disco não foi identificado. É só consulta. A medição usa metadados, não baixa arquivos da nuvem e não entra em aparelhos conectados.
+- **Instalações no iPhone/iPad**: limpeza da pasta em que o Xcode guarda cópias para reinstalar aplicativos no aparelho. Ela pode passar de 100 GB, e o app não a mostrava.
+- **Xcode: suporte a iPhone/iPad** deixou de ser só medido e pode ir para a Lixeira.
+- **Dados dos simuladores**: botão próprio, com confirmação, que usa o comando oficial da Apple. É definitivo, não passa pela Lixeira e fica registrado no Histórico.
+- **Google Drive: envios em andamento**: a pasta é medida e, acima de 5 GB, o app explica o que fazer. Nunca é apagada.
+- "Mostrar no Finder" nos itens listados pelo app.
+- `LOCAL_CODESIGN_IDENTITY` no `build.sh`: assinatura fixa para uso próprio, para o macOS não pedir de novo o Acesso Total ao Disco a cada versão.
+
+### Alterado
+
+- As três limpezas do Xcode nunca entram na "Varredura Completa" nem na limpeza em lote do Terminal. O usuário escolhe cada uma.
+- O botão do Homebrew agora diz o que faz: "Limpar downloads e versões antigas".
+
+### Corrigido
+
+- **Item ignorado por segurança aparecia como "0 B".** Agora cada um tem nome, tamanho e motivo.
+- Pasta bloqueada pelo macOS aparece como "tamanho desconhecido", e não como vazia.
+- **A limpeza do Homebrew podia quebrar ambientes Python** que usam uma versão antiga. O app agora procura esses ambientes, preserva a versão e diz qual deles depende dela. Se a busca não terminar, nenhum Python antigo é removido.
+- A limpeza do Homebrew também removia fórmulas órfãs sem avisar. Isso agora só acontece no botão próprio.
+
 ## [0.8.1] - 2026-10-27
 
 ### Corrigido
@@ -119,7 +144,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Build nativo para Apple Silicon com suporte opcional a `universal2`.
 - Dependências atualizadas e fixadas para builds reproduzíveis.
 
-[Não publicado]: https://github.com/HollyGM/HollyOptimizer/compare/v0.8.1...HEAD
+[Não publicado]: https://github.com/HollyGM/HollyOptimizer/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/HollyGM/HollyOptimizer/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/HollyGM/HollyOptimizer/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/HollyGM/HollyOptimizer/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/HollyGM/HollyOptimizer/compare/v0.7.2...v0.7.3

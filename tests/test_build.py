@@ -96,6 +96,29 @@ class BuildScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.splitlines()[0], str(project))
 
+    def test_local_signature_covers_only_the_outer_bundle(self):
+        project = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, 'log')
+            stub = Path(directory, 'codesign')
+            stub.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+            stub.chmod(0o755)
+            subprocess.run(
+                ['/bin/bash', str(project / 'tools/sign_local.sh'), '/x/App.app', 'ABC', 'e.plist'],
+                env={**os.environ, 'PATH': f"{directory}:{os.environ['PATH']}"},
+                capture_output=True, text=True, check=True,
+            )
+            sign, verify = log.read_text().splitlines()
+        self.assertEqual(sign, '--force --entitlements e.plist --sign ABC /x/App.app')
+        self.assertIn('--verify', verify)
+
+    def test_local_signature_never_applies_to_a_release(self):
+        script = (Path(__file__).resolve().parent.parent / 'build.sh').read_text(encoding='utf-8')
+        blocked = script.index('Release sem assinatura foi bloqueada')
+        local = script.index('tools/sign_local.sh')
+        self.assertLess(script.index('if [ -n "${CODESIGN_IDENTITY:-}" ]'), blocked)
+        self.assertLess(blocked, local)
+
 
 if __name__ == '__main__':
     unittest.main()

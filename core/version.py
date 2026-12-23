@@ -9,6 +9,6 @@ APP_NAME = "HollyOptimizer"
 APP_DISPLAY_NAME = "HollyOptimizer"
 BUNDLE_IDENTIFIER = "com.thiagoalbuquerque.hollyoptimizer"
 
-VERSION = "0.8.1"
-BUILD = 21
+VERSION = "0.9.0"
+BUILD = 22
 VERSION_STRING = f"{VERSION} (build {BUILD})"

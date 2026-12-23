@@ -60,6 +60,13 @@ def run_self_test(resource_root: str) -> int:
         add("native_package_api", False, type(exc).__name__)
 
     try:
+        from UserNotifications import UNUserNotificationCenter
+
+        add("notifications_api", hasattr(UNUserNotificationCenter, "currentNotificationCenter"))
+    except Exception as exc:
+        add("notifications_api", False, type(exc).__name__)
+
+    try:
         from Foundation import NSURLIsUbiquitousItemKey
 
         add("icloud_metadata_key", bool(NSURLIsUbiquitousItemKey))

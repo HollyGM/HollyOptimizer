@@ -117,6 +117,7 @@
                         <span id="ai-summary-text"></span>
                     </div>
                 </div>
+                <div id="watch-alerts" class="health-alerts" aria-live="polite"></div>
                 <div id="health-alerts" class="health-alerts" aria-live="polite"></div>
                 <div class="dashboard-grid">
                     <div class="overview-card glass">
@@ -207,6 +208,22 @@
                         <p class="color-muted insights-note">O macOS soma caches, logs, contêineres, snapshots e ferramentas de desenvolvimento em um número só. O que mais pesa neste Mac:</p>
                         <ul id="insights-breakdown" class="insights-list"></ul>
                     </div>
+                </div>
+                <div class="glass insights-card space-map mt-20">
+                    <div class="space-map-header">
+                        <h4>Mapa do espaço</h4>
+                        <button id="btn-scan-space" class="btn primary btn-sm">Medir agora</button>
+                    </div>
+                    <div id="space-map-content" aria-live="polite">
+                        <p class="color-muted insights-note">Mostra os aplicativos e pastas que mais ocupam o disco. A medição leva cerca de um minuto e não apaga nada.</p>
+                    </div>
+                </div>
+                <div class="glass insights-card mt-20">
+                    <div class="space-map-header">
+                        <h4>Vigia do espaço</h4>
+                        <button id="btn-toggle-watch" class="btn primary btn-sm" disabled>Ligar</button>
+                    </div>
+                    <div id="watch-content" aria-live="polite"></div>
                 </div>
             </section>
 
@@ -433,7 +450,7 @@
                                 <span id="dep-brew-orphans" class="val-badge warning">0</span>
                             </div>
                             <div class="dep-stat-row">
-                                <span>Lixo de Cache:</span>
+                                <span>Downloads e versões antigas:</span>
                                 <span id="dep-brew-cache" class="val-badge">0 B</span>
                             </div>
                             <div class="dep-list-scroll mt-10">
@@ -443,7 +460,7 @@
                             </div>
                             <div class="dep-actions mt-15">
                                 <button id="btn-brew-autoremove" class="btn warning disabled" disabled>Executar Autoremove</button>
-                                <button id="btn-brew-cleanup" class="btn success disabled" disabled>Limpar Caches</button>
+                                <button id="btn-brew-cleanup" class="btn success disabled" disabled>Limpar downloads e versões antigas</button>
                             </div>
                         </div>
                     </div>

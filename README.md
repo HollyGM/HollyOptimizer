@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/HollyGM/HollyOptimizer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HollyGM/HollyOptimizer/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="CHANGELOG.md"><img alt="Versão 0.8.1, build 21" src="https://img.shields.io/badge/vers%C3%A3o-0.8.1%20%C2%B7%20build%2021-56d28e"></a>
+  <a href="CHANGELOG.md"><img alt="Versão 0.9.0, build 22" src="https://img.shields.io/badge/vers%C3%A3o-0.9.0%20%C2%B7%20build%2022-56d28e"></a>
   <img alt="macOS 12+" src="https://img.shields.io/badge/macOS-12%2B-111827?logo=apple">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-nativo-16a34a?logo=apple">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
@@ -24,7 +24,7 @@
 
 O **HollyOptimizer** é um utilitário desktop para diagnosticar o Mac, localizar desperdício de espaço e executar correções seguras. O projeto combina Python, PyWebView, HTML, CSS e JavaScript e foi otimizado para Apple Silicon, sem abandonar a compatibilidade de desenvolvimento com Macs Intel.
 
-> A versão atual é **0.8.1 (build 21)**. O aplicativo foi validado em um MacBook com chip Apple M5. O código é específico do macOS; Windows e Linux poderão receber implementações próprias no futuro, mas ainda não são suportados.
+> A versão atual é **0.9.0 (build 22)**. O aplicativo foi validado em um MacBook com chip Apple M5. O código é específico do macOS; Windows e Linux poderão receber implementações próprias no futuro, mas ainda não são suportados.
 
 ## Recursos
 
@@ -34,6 +34,8 @@ O **HollyOptimizer** é um utilitário desktop para diagnosticar o Mac, localiza
 - **Histórico e Desfazer:** cada lote de limpeza fica registrado localmente (o que foi movido, de onde, quanto) e um item pode ser devolvido ao lugar de origem enquanto estiver na Lixeira. A linha do tempo guarda o espaço livre de cada varredura e mostra o que mais cresceu desde a anterior.
 - **Selo de uso:** cada categoria recebe "aberto agora", "usado hoje" ou "parado há N dias". Apps e ferramentas abertos ficam fora da limpeza: o Xcode, o Homebrew, o Gradle e o Playwright bloqueiam suas categorias enquanto rodam, e o cache de um app Electron só entra quando o app está fechado — a verificação é refeita no momento da limpeza.
 - **Avisos no Dashboard:** meta de espaço livre configurável com aviso quando o disco fica abaixo dela, tamanho da Lixeira, apps em loop de travamento (3+ relatórios em 24 h) e itens de inicialização novos desde a última varredura.
+- **Mapa do espaço:** mostra os maiores itens do disco, somados por aplicativo, e quanto não foi identificado. É só consulta e usa apenas metadados.
+- **Vigia do espaço:** opcional. Com o app fechado, confere o espaço livre a cada hora, mede o disco uma vez por dia e notifica quando algo cresce 10 GB ou o espaço livre fica abaixo da meta. Só mede; nunca apaga nada. Usa um LaunchAgent do próprio usuário, que sai ao desligar a chave no Dashboard.
 - **Política central de segurança:** Keychains, iCloud, Mail, Messages, SSH, bancos de dados, cookies e outras áreas sensíveis são bloqueados.
 - **Sobras de aplicativos:** detecção conservadora, limitada a itens cujo aplicativo de origem pode ser verificado.
 - **Desinstalador:** move o aplicativo para a Lixeira, pedindo autenticação do macOS apenas quando necessário, e localiza arquivos de suporte em `~/Library` pelo bundle identifier e pelo nome registrados na última listagem de aplicativos. Mostra a data do último uso registrada pelo macOS e filtra apps sem uso há 90 dias ou mais.
@@ -78,7 +80,7 @@ Leia [SECURITY.md](SECURITY.md) antes de relatar uma possível vulnerabilidade.
 
 ## Requisitos
 
-- macOS 12 ou posterior para o código-fonte; o aplicativo compilado pode exigir uma versão mais recente, calculada no build (o build 21 gerado localmente exige macOS 27 ou posterior — veja [Gerar o aplicativo](#gerar-o-aplicativo));
+- macOS 12 ou posterior para o código-fonte; o aplicativo compilado pode exigir uma versão mais recente, calculada no build (o build 22 gerado localmente exige macOS 27 ou posterior — veja [Gerar o aplicativo](#gerar-o-aplicativo));
 - Python 3.12 ou posterior para desenvolvimento;
 - dependências fixadas em [`requirements.txt`](requirements.txt);
 - Node.js para validar e testar a interface (o CI usa a versão 22);
@@ -130,6 +132,17 @@ O bundle será criado em `dist/HollyOptimizer.app`. Sem uma identidade Apple, o 
 O script apaga `build/` e `dist/` antes de compilar, compila o auxiliar de Apple Intelligence quando há Apple Silicon e `swiftc`, executa o autoteste dentro do bundle e interrompe o build se a arquitetura gerada divergir do alvo pedido.
 
 O código admite macOS 12 ou posterior, mas o macOS mínimo do aplicativo compilado também depende do Python e das bibliotecas nativas usados no build. O empacotamento calcula esse requisito, mostra o valor no log do PyInstaller e o registra em `LSMinimumSystemVersion`. O build local 21 exige macOS 27 ou posterior, devido ao Python embutido; para atender a versões anteriores do macOS, compile com um Python cujos binários tenham um alvo mínimo menor.
+
+### Assinatura fixa para uso próprio
+
+Com a assinatura ad-hoc, o macOS pede de novo o Acesso Total ao Disco a cada compilação. Para manter a permissão entre versões, use um certificado que já exista no Mac:
+
+```bash
+security find-identity -v -p codesigning
+LOCAL_CODESIGN_IDENTITY="<código de 40 caracteres da identidade>" PYTHON_BIN=.venv/bin/python3 ./build.sh
+```
+
+Essa assinatura vale só para uso próprio e é ignorada quando `CODESIGN_IDENTITY` está definido.
 
 ### Distribuição assinada e notarizada
 

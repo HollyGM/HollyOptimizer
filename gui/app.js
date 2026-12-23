@@ -90,6 +90,7 @@ function startOperationTracking(operation) {
     const buttonByOperation = {
         large_files: 'btn-scan-large',
         duplicates: 'btn-scan-duplicates',
+        space_map: 'btn-scan-space',
     };
     trackedOperationButton = document.getElementById(buttonByOperation[operation]);
     if (trackedOperationButton) trackedOperationButton.disabled = true;
@@ -284,7 +285,11 @@ window.addEventListener('pywebviewready', () => {
     loadDashboardRam();
     refreshDiskUsage();
     loadFreeSpaceGoal();
+    loadSpaceMap();
     loadDashboardHealth();
+    loadWatch().then(askAboutWatch);
+    // A click on a notification brings an app that is already open to the front.
+    window.addEventListener('focus', loadWatch);
 
     // Proactively check Full Disk Access on launch (a passive filesystem
     // probe, no side effects) so the Dashboard banner can point the user at
@@ -320,7 +325,8 @@ function bindButtons() {
         openSecuritySetting('full_disk_access');
     });
     document.getElementById('junk-select-all').addEventListener('change', (e) => {
-        document.querySelectorAll('.junk-checkbox:not(:disabled)').forEach(cb => {
+        // Hand-picked categories are never ticked in bulk.
+        document.querySelectorAll('.junk-checkbox:not(:disabled):not([data-manual])').forEach(cb => {
             cb.checked = e.target.checked;
         });
         updateJunkCleanButton();
@@ -409,6 +415,22 @@ function bindButtons() {
         const button = event.target.closest('.history-restore-btn');
         if (button) restoreHistoryEntry(button.dataset.entryId, button);
     });
+    document.addEventListener('click', (event) => {
+        const button = event.target.closest && event.target.closest('.reveal-btn');
+        if (button) revealPath(button.dataset.path);
+        if (event.target.closest && event.target.closest('.erase-simulators-btn')) eraseSimulators();
+        const nav = event.target.closest && event.target.closest('.space-nav');
+        if (nav) {
+            const target = document.querySelector(`.nav-btn[data-target="${nav.dataset.nav}"]`);
+            if (target) target.click();
+        }
+    });
+    document.getElementById('btn-scan-space').addEventListener('click', scanSpace);
+    document.getElementById('btn-toggle-watch').addEventListener('click', () => setWatch(!watchStatus.enabled));
+    document.addEventListener('click', (event) => {
+        const mute = event.target.closest && event.target.closest('.watch-mute');
+        if (mute) muteWatchItem(mute.dataset.id, mute.dataset.name, mute.dataset.muted === 'true');
+    });
     cancelOperationBtn.addEventListener('click', async () => {
         if (!activeOperation) return;
         cancelOperationBtn.disabled = true;
@@ -419,6 +441,12 @@ function bindButtons() {
 }
 
 // ==================== DASHBOARD SCAN ====================
+// Whether the one-click cleanup may touch a category. "manual_only" ones are
+// cleaned only when picked in the junk panel.
+function isAutoFixable(item) {
+    return Boolean(item.cleanable && !item.blocked && !item.manual_only);
+}
+
 async function runCompleteScan() {
     showLoader("Iniciando Varredura Completa...");
     
@@ -430,14 +458,14 @@ async function runCompleteScan() {
         let totalJunkBytes = 0;
         let manualReviewBytes = 0;
         for (let key in scannedJunk) {
-            if (scannedJunk[key].cleanable && !scannedJunk[key].blocked) {
+            if (isAutoFixable(scannedJunk[key])) {
                 totalJunkBytes += scannedJunk[key].size_bytes;
-            } else if (!scannedJunk[key].cleanable) {
+            } else if (!scannedJunk[key].cleanable || scannedJunk[key].manual_only) {
                 manualReviewBytes += scannedJunk[key].size_bytes;
             }
         }
         const blockedNames = Object.values(scannedJunk)
-            .filter(item => item.cleanable && item.blocked && item.size_bytes > 0)
+            .filter(item => item.cleanable && !item.manual_only && item.blocked && item.size_bytes > 0)
             .map(item => item.name);
 
         // 2. Scan cache-only browser locations
@@ -482,7 +510,7 @@ async function runCompleteScan() {
         // Update Main Status text
         const totalSavings = totalJunkBytes + totalBrowserCacheBytes;
         const manualNote = manualReviewBytes > 0
-            ? ` ${formatBytes(manualReviewBytes)} em categorias de revisão manual (Docker/Xcode/modelos de IA) não entram na limpeza automática.`
+            ? ` ${formatBytes(manualReviewBytes)} em categorias de revisão manual (Docker, Xcode, instalações no iPhone, modelos de IA) não entram na limpeza automática.`
             : '';
         const blockedNote = blockedNames.length
             ? ` ${blockedNames.join(', ')} ficaram de fora porque a ferramenta está aberta.`
@@ -539,7 +567,7 @@ async function handleMainScanClick() {
             if (container) container.classList.remove('ready');
         }
     } else if (dashboardState === 'scanned') {
-        const junkKeys = Object.keys(scannedJunk).filter(k => scannedJunk[k].cleanable && !scannedJunk[k].blocked && scannedJunk[k].size_bytes > 0);
+        const junkKeys = Object.keys(scannedJunk).filter(k => isAutoFixable(scannedJunk[k]) && scannedJunk[k].size_bytes > 0);
         const browserKeys = Object.keys(scannedBrowserCaches).filter(key => {
             const browser = scannedBrowserCaches[key];
             return browser.accessible && !browser.running && browser.size_bytes > 0;
@@ -573,10 +601,11 @@ async function runCompleteFixes() {
     let errors = [];
     
     // 1. Clean Junk — inventory-only categories (Docker, Xcode Archives,
+    // simulators) and the ones the user must pick (iPhone installs, Xcode
     // DeviceSupport) are never part of the automatic batch.
     try {
         for (let key in scannedJunk) {
-            if (scannedJunk[key].cleanable && !scannedJunk[key].blocked && scannedJunk[key].size_bytes > 0) {
+            if (isAutoFixable(scannedJunk[key]) && scannedJunk[key].size_bytes > 0) {
                 loaderMessage.textContent = `Limpando ${scannedJunk[key].name}...`;
                 const result = await window.pywebview.api.clean_junk(key);
                 totalFreed += result.bytes_moved || 0;
@@ -647,6 +676,52 @@ async function runCompleteFixes() {
 }
 
 // ==================== JUNK CLEANER PANEL ====================
+function renderSkippedItems(data) {
+    const items = data.skipped_items || [];
+    if (!items.length) return '';
+    const unknown = items.filter(item => !item.size_known).length;
+    const unknownNote = unknown ? `, ${unknown} sem tamanho conhecido` : '';
+    const rows = items.map(item => `
+        <li>
+            <span><strong>${escapeHtml(item.name)}</strong> <small>${escapeHtml(item.reason)}</small></span>
+            <span>${escapeHtml(item.size_human)}
+                <button type="button" class="btn btn-sm reveal-btn" data-path="${escapeHtml(item.path)}">Mostrar no Finder</button>
+            </span>
+        </li>`).join('');
+    return `<details class="skipped-items">
+        <summary>${items.length} ${items.length === 1 ? 'item preservado' : 'itens preservados'} por segurança (${escapeHtml(data.skipped_human)}${unknownNote}). Ver quais</summary>
+        <ul>${rows}</ul>
+    </details>`;
+}
+
+async function eraseSimulators() {
+    const item = scannedJunk.coresimulator || {};
+    const confirmed = await showConfirm(
+        `Os aplicativos e dados de todos os simuladores de iPhone e iPad serão apagados (${item.size_human || 'tamanho desconhecido'}). Os simuladores continuam instalados, como novos.\n\nEsta limpeza é definitiva: não passa pela Lixeira e não pode ser desfeita.`,
+        { title: 'Apagar dados dos simuladores', confirmText: 'Apagar definitivamente', danger: true }
+    );
+    if (!confirmed) return;
+    showLoader('Apagando os dados dos simuladores…');
+    try {
+        const result = await window.pywebview.api.erase_simulators();
+        showToast(result.message, result.success ? 'success' : 'warning', 9000);
+        if (result.success) await scanJunk();
+    } catch (err) {
+        showToast(`Não foi possível apagar os dados: ${err.message || err}`, 'error');
+    } finally {
+        hideLoader();
+    }
+}
+
+async function revealPath(path) {
+    try {
+        const [ok, message] = await window.pywebview.api.reveal_path(path);
+        if (!ok) showToast(message, 'warning');
+    } catch (err) {
+        showToast(`Não foi possível abrir o Finder: ${err.message || err}`, 'error');
+    }
+}
+
 async function scanJunk() {
     showLoader("Procurando arquivos de lixo...");
     const tbody = document.querySelector('#junk-table tbody');
@@ -660,7 +735,15 @@ async function scanJunk() {
             const data = scannedJunk[key];
 
             const checkboxState = (data.cleanable && data.size_bytes > 0 && !data.blocked) ? '' : 'disabled';
-            const reviewBadge = data.cleanable ? '' : ' <span class="color-warning">(Revisão manual)</span>';
+            const reviewBadge = data.cleanable
+                ? (data.manual_only ? ' <span class="color-muted">(só quando você escolher)</span>' : '')
+                : ' <span class="color-warning">(Revisão manual)</span>';
+            const adviceNote = data.advice
+                ? `<div class="color-warning" style="font-size:0.85em;margin-top:4px;">${escapeHtml(data.advice)}</div>`
+                : '';
+            const eraseButton = key === 'coresimulator' && data.size_bytes > 0
+                ? '<div style="margin-top:6px;"><button type="button" class="btn danger btn-sm erase-simulators-btn">Apagar dados dos simuladores…</button></div>'
+                : '';
             const usage = data.usage || null;
             const usageBadge = usage
                 ? `<span class="usage-badge ${escapeHtml(usage.state || 'unknown')}" title="${escapeHtml(usage.detail || '')}">${escapeHtml(usage.label || '')}</span>`
@@ -671,12 +754,7 @@ async function scanJunk() {
 
             // Items the safety gate refused used to disappear without a trace,
             // so the reported total quietly understated the disk.
-            const skippedNote = data.skipped
-                ? `<div class="color-muted" style="font-size:0.85em;margin-top:4px;">
-                       ${data.skipped} item(ns) preservado(s) pela política de segurança
-                       (${escapeHtml(data.skipped_human)}).
-                   </div>`
-                : '';
+            const skippedNote = renderSkippedItems(data);
             const deferredNote = data.deferred_hint
                 ? `<div class="color-warning" style="font-size:0.85em;margin-top:4px;">
                        ${escapeHtml(data.deferred_hint)}
@@ -685,12 +763,12 @@ async function scanJunk() {
 
             html += `
                 <tr>
-                    <td><input type="checkbox" class="junk-checkbox" value="${escapeHtml(key)}" aria-label="Selecionar ${escapeHtml(data.name)}" ${checkboxState}></td>
+                    <td><input type="checkbox" class="junk-checkbox" value="${escapeHtml(key)}" aria-label="Selecionar ${escapeHtml(data.name)}" ${data.manual_only ? 'data-manual' : ''} ${checkboxState}></td>
                     <td><strong>${escapeHtml(data.name)}</strong>${reviewBadge}</td>
                     <td class="${data.size_bytes > 0 ? 'color-warning' : ''}">${escapeHtml(data.size_human)}</td>
                     <td>${usageBadge}</td>
                     <td>${data.count}</td>
-                    <td>${escapeHtml(data.description)}${blockedNote}${skippedNote}${deferredNote}</td>
+                    <td>${escapeHtml(data.description)}${blockedNote}${adviceNote}${skippedNote}${deferredNote}${eraseButton}</td>
                 </tr>
             `;
         }
@@ -2420,6 +2498,172 @@ async function renderScanInsights(junkResults) {
     box.hidden = false;
 }
 
+// ==================== SPACE MAP ====================
+// Items the app can clean or explain lead to the junk panel; the map itself
+// never offers to delete anything.
+const SPACE_ACTIONS = {
+    ios_install_cache: 'Limpar…',
+    xcode_device_support: 'Limpar…',
+    coresimulator: 'Limpar…',
+    google_drive_uploads: 'Entenda',
+};
+
+function renderSpaceMap(report) {
+    const rows = (report.items || []).map(item => {
+        const action = SPACE_ACTIONS[item.id]
+            ? `<button type="button" class="btn warning btn-sm space-nav" data-nav="junk-panel">${SPACE_ACTIONS[item.id]}</button>`
+            : `<button type="button" class="btn btn-sm reveal-btn" data-path="${escapeHtml(item.path)}">Mostrar no Finder</button>`;
+        const folders = item.folders > 1 ? `, soma de ${item.folders} pastas` : '';
+        return `
+            <li>
+                <span>${escapeHtml(item.name)} <small class="color-muted">${escapeHtml(item.group_name)}${folders}</small></span>
+                <span class="space-map-value"><strong>${escapeHtml(item.size_human)}</strong> ${action}</span>
+            </li>`;
+    }).join('');
+    const denied = report.denied > 0
+        ? `<p class="color-warning insights-note">O macOS não deixou ler ${report.denied} pasta(s) ou arquivo(s), e o tamanho deles entra no espaço não identificado. O Acesso Total ao Disco permite ler a maior parte.
+               <button type="button" class="btn warning btn-sm space-nav" data-nav="permissions-panel">Ver Permissões</button></p>`
+        : '';
+    const shared = Number(report.system_bytes) + Number(report.measured_bytes) - Number(report.used_bytes);
+    const overlap = shared >= 1024 ** 3
+        ? `<p class="color-muted insights-note">A soma passa do espaço em uso em ${escapeHtml(formatBytes(shared))}. Isso costuma acontecer quando o macOS guarda cópias do mesmo arquivo ocupando o espaço de uma só. Apagar uma dessas cópias pode liberar menos do que o tamanho mostrado.</p>`
+        : '';
+    return `
+        <p class="insights-note">Em uso no disco: <strong>${escapeHtml(report.used_human)}</strong>. O próprio macOS ocupa ${escapeHtml(report.system_human)}. Suas pastas e aplicativos medidos somam ${escapeHtml(report.measured_human)}.
+            <strong>Não identificado: ${escapeHtml(report.unidentified_human)}</strong>.</p>
+        ${overlap}
+        ${denied}
+        <ul class="insights-list">${rows || '<li class="empty">Nenhum item passa de 1 GB.</li>'}</ul>
+        <p class="color-muted insights-note">Medido em ${escapeHtml(formatDateTime(report.ts))}. A lista traz os maiores itens acima de 1 GB.</p>`;
+}
+
+function showSpaceMap(report) {
+    if (report && report.ts) {
+        document.getElementById('space-map-content').innerHTML = renderSpaceMap(report);
+    }
+}
+
+async function loadSpaceMap() {
+    try {
+        showSpaceMap(await window.pywebview.api.get_space_map());
+    } catch (err) {
+        console.warn('Não foi possível ler o mapa do espaço:', err);
+    }
+}
+
+async function scanSpace() {
+    showLoader('Medindo o espaço de cada pasta e aplicativo…');
+    startOperationTracking('space_map');
+    try {
+        const report = await window.pywebview.api.scan_space();
+        if (report.cancelled) showToast('Medição cancelada. O mapa anterior foi mantido.', 'info');
+        else showSpaceMap(report);
+    } catch (err) {
+        showToast(`Não foi possível medir o espaço: ${err.message || err}`, 'error');
+    } finally {
+        stopOperationTracking();
+        hideLoader();
+    }
+}
+
+// ==================== BACKGROUND WATCHER ====================
+let watchStatus = {};
+
+function renderWatchAlerts(status) {
+    // The free-space goal already has its own Dashboard alert.
+    return (status.alerts || []).filter(alert => alert.item_id !== 'goal').map(alert => `
+        <div class="access-guidance glass health-alert">
+            <div>
+                <strong>${escapeHtml(alert.title)}</strong>
+                <span>${escapeHtml(alert.detail)} Aviso do vigia em ${escapeHtml(formatDateTime(alert.ts))}.</span>
+            </div>
+            <div class="watch-actions">
+                ${alert.nav ? `<button type="button" class="btn warning btn-sm space-nav" data-nav="${escapeHtml(alert.nav)}">Ver</button>` : ''}
+                <button type="button" class="btn btn-sm watch-mute" data-muted="true" data-id="${escapeHtml(alert.item_id)}" data-name="${escapeHtml(alert.name)}">Não avisar sobre este item</button>
+            </div>
+        </div>`).join('');
+}
+
+function renderWatchStatus(status) {
+    const notes = [];
+    if (!status.enabled) {
+        notes.push('Desligado. Quando ligado, o app confere o disco a cada hora, mesmo fechado, e avisa se algo crescer 10 GB ou mais. Ele nunca apaga nada.');
+        if (!status.supported) notes.push(`<span class="color-warning">${escapeHtml(status.message)}</span>`);
+    } else if (status.blocked) {
+        notes.push('<span class="color-warning">O macOS está bloqueando o vigia. Para liberar, abra Ajustes do Sistema, Geral, Itens de Início e Extensões, e ligue o HollyOptimizer na lista de atividade em segundo plano.</span>');
+    } else {
+        notes.push('Ligado. Confere o espaço livre a cada hora e mede o disco inteiro uma vez por dia. Ele nunca apaga nada.');
+        const last = status.last_full
+            ? `Última medição completa: ${escapeHtml(formatDateTime(status.last_full))}.`
+            : 'A primeira medição completa ainda não terminou.';
+        notes.push(status.overdue
+            ? `<span class="color-warning">${last} Faz mais de 3 dias que uma medição não se completa. Deixe o Mac ligado na tomada por alguns minutos com este app fechado.</span>`
+            : last);
+        if (status.full_disk_access === false) {
+            notes.push('<span class="color-warning">Sem o Acesso Total ao Disco, o vigia não enxerga parte dos arquivos.</span> <button type="button" class="btn warning btn-sm space-nav" data-nav="permissions-panel">Ver Permissões</button>');
+        }
+        if (['denied', 'not_asked'].includes(status.notifications)) {
+            notes.push('<span class="color-warning">As notificações do HollyOptimizer estão desligadas no macOS, então os avisos aparecem só aqui. Para ligar, abra Ajustes do Sistema, Notificações, HollyOptimizer.</span>');
+        }
+    }
+    const muted = (status.muted || []).map(item => `
+        <li>
+            <span>${escapeHtml(item.name)} <small class="color-muted">sem avisos</small></span>
+            <button type="button" class="btn btn-sm watch-mute" data-muted="false" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}">Voltar a avisar</button>
+        </li>`).join('');
+    return notes.map(note => `<p class="insights-note">${note}</p>`).join('')
+        + (muted ? `<ul class="insights-list">${muted}</ul>` : '');
+}
+
+async function loadWatch() {
+    try {
+        watchStatus = await window.pywebview.api.get_watch_status();
+        document.getElementById('watch-alerts').innerHTML = renderWatchAlerts(watchStatus);
+        document.getElementById('watch-content').innerHTML = renderWatchStatus(watchStatus);
+        const button = document.getElementById('btn-toggle-watch');
+        button.textContent = watchStatus.enabled ? 'Desligar' : 'Ligar';
+        button.disabled = !watchStatus.enabled && !watchStatus.supported;
+    } catch (err) {
+        console.warn('Não foi possível ler a situação do vigia:', err);
+    }
+}
+
+async function askAboutWatch() {
+    if (watchStatus.asked !== false || watchStatus.enabled || !watchStatus.supported) return;
+    const accepted = await showConfirm(
+        'O HollyOptimizer pode conferir o disco a cada hora, mesmo com o app fechado, e avisar quando algo crescer 10 GB ou mais.\n\nEle só mede: nunca apaga nada sozinho. Você pode desligar quando quiser, no Dashboard.',
+        { title: 'Ligar o vigia do espaço?', confirmText: 'Ligar vigia', cancelText: 'Agora não' }
+    );
+    if (accepted) await setWatch(true);
+    else await window.pywebview.api.dismiss_watch_question();
+}
+
+async function setWatch(enabled) {
+    const button = document.getElementById('btn-toggle-watch');
+    button.disabled = true;
+    if (enabled && watchStatus.notifications === 'not_asked') {
+        showToast('O macOS vai perguntar se o HollyOptimizer pode enviar notificações. Clique em Permitir.', 'info', 9000);
+    }
+    try {
+        const [success, message] = await window.pywebview.api.set_watch(enabled);
+        showToast(message, success ? 'success' : 'warning', 7000);
+    } catch (err) {
+        showToast(`Não foi possível mudar o vigia: ${err.message || err}`, 'error');
+    } finally {
+        await loadWatch();
+    }
+}
+
+async function muteWatchItem(id, name, muted) {
+    try {
+        await window.pywebview.api.set_watch_muted(id, name, muted);
+        showToast(muted ? `O vigia não vai mais avisar sobre: ${name}.` : `O vigia volta a avisar sobre: ${name}.`, 'info');
+    } catch (err) {
+        showToast(`Não foi possível salvar: ${err.message || err}`, 'error');
+    }
+    await loadWatch();
+}
+
 // ==================== HISTORY & UNDO PANEL ====================
 let historyRequestId = 0;
 const HISTORY_STATE_LABELS = {
@@ -2427,6 +2671,7 @@ const HISTORY_STATE_LABELS = {
     restored: 'restaurado',
     gone: 'já saiu da Lixeira',
     unknown: 'sem acesso à Lixeira',
+    permanent: 'apagado em definitivo',
 };
 const HISTORY_FEATURE_NAMES = {
     junk: 'Lixo do Sistema',
@@ -2435,6 +2680,7 @@ const HISTORY_FEATURE_NAMES = {
     large_files: 'Arquivos Grandes',
     duplicates: 'Duplicados',
     uninstaller: 'Desinstalador',
+    simulators: 'Simuladores do Xcode',
 };
 
 function formatDateTime(timestamp) {
