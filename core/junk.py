@@ -7,7 +7,7 @@ from . import reveal
 from . import usage as usage_detector
 from .browser_cleaner import BROWSER_CACHE_TARGETS
 from .diagnostics import record_issue
-from .measure import measure_tree
+from .measure import measure_tree, settle
 from .utils import (
     DEVICE_SUPPORT_ROOT,
     INSTALL_CACHE_ROOT,
@@ -340,14 +340,16 @@ JUNK_TARGETS = {
     },
     "google_drive_uploads": {
         "name": "Google Drive: envios em andamento",
-        "description": "Arquivos que o Google Drive separou para enviar à nuvem. O app só mede esta pasta.",
+        "description": "Cópias que o Google Drive separou para enviar à nuvem. O tamanho é o espaço que elas ocupam de fato. O app só mede esta pasta.",
         "roots": ["~/Library/Containers/com.google.drivefs.fpext/Data/tmp/*/push_temp"],
         "cleanable": False,
         "usage": {"app_names": ("Google Drive",), "bundle_ids": ("com.google.drivefs",)},
         "advice_min_bytes": 5 * 1024 ** 3,
         "advice": (
             "O Google Drive guarda aqui arquivos a caminho da nuvem. Abra o ícone dele na "
-            "barra de menus e veja se há envios pendentes ou com erro. Não apague pelo Finder."
+            "barra de menus e veja se há envios pendentes ou com erro. Se ele mostrar "
+            "“Atualizado” e o tamanho não diminuir, podem ser sobras de envios que falharam. "
+            "Não apague pelo Finder sem conferir o que são."
         ),
     },
     "xcode_archives": {
@@ -571,6 +573,14 @@ def _skipped_item(item_path: str, code: str) -> dict:
     }
 
 
+def _real_size(roots: list[str]) -> int:
+    """Espaço que voltaria ao disco, sem contar cópias que dividem os mesmos blocos."""
+    seen: set = set()
+    groups: dict = {}
+    parts = [measure_tree(root, seen=seen, groups=groups) for root in roots]
+    return sum(part.freeable for part in parts) + settle(groups)
+
+
 def _scan_target_items(
     target: dict,
     usage_snapshot: dict | None = None,
@@ -783,6 +793,8 @@ def scan_junk() -> dict:
         cleanable = bool(target.get("cleanable", False))
         stats = measured[key]
         roots = _expand_roots(target)
+        if stats["size"] >= target.get("advice_min_bytes", float("inf")):
+            stats["size"] = min(stats["size"], _real_size(roots))
 
         usage_info = usage_detector.tool_usage(target.get("usage"), roots, usage_snapshot)
         blocked = bool(target.get("block_when_running")) and usage_info["state"] == "running"

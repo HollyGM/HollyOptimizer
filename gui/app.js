@@ -2508,16 +2508,22 @@ const SPACE_ACTIONS = {
     google_drive_uploads: 'Entenda',
 };
 
+const MACOS_RESOURCES = 'system:/System/Volumes/Data/System';
+
 function renderSpaceMap(report) {
     const rows = (report.items || []).map(item => {
         const action = SPACE_ACTIONS[item.id]
             ? `<button type="button" class="btn warning btn-sm space-nav" data-nav="junk-panel">${SPACE_ACTIONS[item.id]}</button>`
             : `<button type="button" class="btn btn-sm reveal-btn" data-path="${escapeHtml(item.path)}">Mostrar no Finder</button>`;
         const folders = item.folders > 1 ? `, soma de ${item.folders} pastas` : '';
+        const note = item.id === MACOS_RESOURCES
+            ? 'não apague'
+            : (item.freeable_human ? `libera ${item.freeable_human}` : '');
+        const freeable = note ? ` <small class="color-muted">${escapeHtml(note)}</small>` : '';
         return `
             <li>
                 <span>${escapeHtml(item.name)} <small class="color-muted">${escapeHtml(item.group_name)}${folders}</small></span>
-                <span class="space-map-value"><strong>${escapeHtml(item.size_human)}</strong> ${action}</span>
+                <span class="space-map-value"><strong>${escapeHtml(item.size_human)}</strong>${freeable} ${action}</span>
             </li>`;
     }).join('');
     const denied = report.denied > 0
@@ -2526,7 +2532,7 @@ function renderSpaceMap(report) {
         : '';
     const shared = Number(report.system_bytes) + Number(report.measured_bytes) - Number(report.used_bytes);
     const overlap = shared >= 1024 ** 3
-        ? `<p class="color-muted insights-note">A soma passa do espaço em uso em ${escapeHtml(formatBytes(shared))}. Isso costuma acontecer quando o macOS guarda cópias do mesmo arquivo ocupando o espaço de uma só. Apagar uma dessas cópias pode liberar menos do que o tamanho mostrado.</p>`
+        ? `<p class="color-muted insights-note">A soma passa do espaço em uso em ${escapeHtml(formatBytes(shared))}. São arquivos copiados e depois alterados, que ainda dividem parte do espaço com o original. O não identificado pode ser maior do que o mostrado.</p>`
         : '';
     return `
         <p class="insights-note">Em uso no disco: <strong>${escapeHtml(report.used_human)}</strong>. O próprio macOS ocupa ${escapeHtml(report.system_human)}. Suas pastas e aplicativos medidos somam ${escapeHtml(report.measured_human)}.
@@ -2534,7 +2540,7 @@ function renderSpaceMap(report) {
         ${overlap}
         ${denied}
         <ul class="insights-list">${rows || '<li class="empty">Nenhum item passa de 1 GB.</li>'}</ul>
-        <p class="color-muted insights-note">Medido em ${escapeHtml(formatDateTime(report.ts))}. A lista traz os maiores itens acima de 1 GB.</p>`;
+        <p class="color-muted insights-note">Medido em ${escapeHtml(formatDateTime(report.ts))}. A lista traz os maiores itens acima de 1 GB. “Libera” é quanto espaço voltaria se o item fosse apagado. É menos que o tamanho quando há cópias dos mesmos arquivos em outra pasta.</p>`;
 }
 
 function showSpaceMap(report) {

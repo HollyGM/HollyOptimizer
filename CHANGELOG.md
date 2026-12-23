@@ -9,6 +9,19 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Empacotamento público assinado e notarizado para distribuição fora da máquina de desenvolvimento.
 
+## [0.9.1] - 2026-12-23
+
+### Corrigido
+
+- **O Mapa do espaço e o vigia somavam como separadas as cópias que dividem o mesmo espaço no disco.** Uma pasta do Google Drive aparecia com dezenas de gigabytes e, apagada, quase nada voltava. Cada conjunto de cópias agora conta uma vez só.
+- O espaço não identificado ficava escondido por essa soma inflada e aparecia como zero.
+
+### Alterado
+
+- Cada item do mapa mostra também quanto espaço libera se for apagado, e o vigia avisa com base nesse valor.
+- O aviso sobre os envios do Google Drive também usa o espaço real e explica que podem ser sobras de envios que falharam.
+- O mapa inclui os recursos que o macOS baixa sozinho, como simuladores, vozes e traduções.
+
 ## [0.9.0] - 2026-12-23
 
 ### Adicionado
@@ -144,7 +157,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Build nativo para Apple Silicon com suporte opcional a `universal2`.
 - Dependências atualizadas e fixadas para builds reproduzíveis.
 
-[Não publicado]: https://github.com/HollyGM/HollyOptimizer/compare/v0.9.0...HEAD
+[Não publicado]: https://github.com/HollyGM/HollyOptimizer/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/HollyGM/HollyOptimizer/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/HollyGM/HollyOptimizer/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/HollyGM/HollyOptimizer/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/HollyGM/HollyOptimizer/compare/v0.7.3...v0.8.0

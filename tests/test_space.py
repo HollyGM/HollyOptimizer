@@ -1,5 +1,6 @@
 import contextlib
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,83 @@ def idle_snapshot(**overrides):
     }
     base.update(overrides)
     return base
+
+
+MB = 1024 ** 2
+
+
+def clone(source, target):
+    """Cópia do APFS, que divide os blocos com o original."""
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["/bin/cp", "-c", str(source), str(target)], check=True)
+
+
+def original(path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(os.urandom(MB))
+    os.sync()
+    return path
+
+
+class CloneTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_copies_that_share_blocks_count_once_and_free_once(self):
+        source = original(self.root / "a")
+        for index in range(5):
+            clone(source, self.root / "x" / str(index))
+        result = measure.measure_tree(str(self.root))
+        self.assertEqual(result.bytes, MB)
+        self.assertEqual(result.freeable, MB)
+        self.assertEqual(result.files, 6)
+
+    def test_copies_of_a_file_kept_elsewhere_free_nothing(self):
+        source = original(self.root / "original" / "a")
+        for index in range(5):
+            clone(source, self.root / "copias" / str(index))
+        result = measure.measure_tree(str(self.root / "copias"))
+        self.assertEqual((result.bytes, result.freeable), (MB, 0))
+
+    def test_file_changed_after_the_copy_frees_only_what_is_its_own(self):
+        source = original(self.root / "original" / "a")
+        copy = self.root / "copias" / "b"
+        clone(source, copy)
+        with open(copy, "r+b") as handle:
+            handle.write(b"x")
+            os.fsync(handle.fileno())
+        result = measure.measure_tree(str(copy.parent))
+        self.assertGreater(result.freeable, 0)
+        self.assertLess(result.freeable, MB // 4)
+
+    def test_hard_link_kept_elsewhere_frees_nothing(self):
+        source = original(self.root / "original" / "a")
+        (self.root / "outra").mkdir()
+        os.link(source, self.root / "outra" / "a")
+        self.assertEqual(measure.measure_tree(str(self.root / "outra")).freeable, 0)
+        self.assertEqual(measure.measure_tree(str(self.root)).freeable, MB)
+
+    def test_map_never_counts_the_same_blocks_in_two_items(self):
+        source = original(self.root / "um" / "a")
+        clone(source, self.root / "dois" / "a")
+        clone(source, self.root / "tres" / "a")
+        items = [
+            space_map.Item("juntos", "Juntos", "app",
+                           (str(self.root / "um"), str(self.root / "dois"))),
+            space_map.Item("tres", "Três", "other", (str(self.root / "tres"),)),
+        ]
+        measured = space_map.measure_items(items)
+        self.assertEqual(sum(part.bytes for part in measured.values()), MB)
+        self.assertEqual([part.freeable for part in measured.values()], [0, 0])
+        together = space_map.Item("todos", "Todos", "app", items[0].roots + items[1].roots)
+        self.assertEqual(space_map.measure_items([together])["todos"].freeable, MB)
+
+    def test_ordinary_file_is_not_a_clone(self):
+        self.assertIsNone(measure.clone_info(str(original(self.root / "a"))))
+        self.assertIsNone(measure.clone_info(str(self.root / "ausente")))
 
 
 def scan_single(target):
@@ -224,6 +302,11 @@ class SpaceMapTests(unittest.TestCase):
             items = space_map.build_items(home, (), [])
             self.assertEqual(space_map.measure_items(items, should_stop=lambda: True), {})
 
+    def test_resources_downloaded_by_macos_have_a_name(self):
+        items = space_map.build_items("/nao-existe", space_map.SYSTEM_ROOTS, [])
+        names = {item.roots[0]: item.name for item in items if item.roots}
+        self.assertEqual(names["/System/Volumes/Data/System"], "Recursos baixados pelo macOS")
+
     def test_unidentified_space_is_never_negative(self):
         self.assertEqual(space_map.unidentified_bytes(100, 10, 200), 0)
         self.assertEqual(space_map.unidentified_bytes(100, 10, 60), 30)
@@ -231,7 +314,7 @@ class SpaceMapTests(unittest.TestCase):
     def test_scan_reports_top_items_and_persists(self):
         with tempfile.TemporaryDirectory() as temp:
             measured = {
-                "big": measure.Measurement(3 * 1024 ** 3, 5, 0, True),
+                "big": measure.Measurement(3 * 1024 ** 3, 5, 0, True, 1024 ** 3),
                 "small": measure.Measurement(10, 1, 2, True),
             }
             items = [
@@ -248,6 +331,7 @@ class SpaceMapTests(unittest.TestCase):
                 result = space_map.scan_space()
                 stored = space_map.load_space_map()
             self.assertEqual([item["id"] for item in result["items"]], ["big"])
+            self.assertEqual(result["items"][0]["freeable_human"], "1.00 GB")
             self.assertEqual(result["denied"], 2)
             self.assertEqual(result["used_bytes"], 5 * 1024 ** 3)
             self.assertEqual(result["unidentified_bytes"], 1024 ** 3 - 10)
@@ -378,6 +462,14 @@ class InventoryAdviceTests(unittest.TestCase):
             make(Path(temp, "f"))
             self.assertIn("Não apague pelo Finder", self._scan(temp, 10)["advice"])
             self.assertEqual(self._scan(temp, 10 ** 9)["advice"], "")
+
+    def test_drive_copies_that_occupy_nothing_do_not_ask_for_attention(self):
+        with tempfile.TemporaryDirectory(dir=DOWNLOADS) as temp:
+            source = original(Path(temp, "original", "a"))
+            for index in range(8):
+                clone(source, Path(temp, "push_temp", str(index)))
+            result = self._scan(Path(temp, "push_temp"), 2 * MB)
+            self.assertEqual((result["size_bytes"], result["advice"]), (0, ""))
 
     def test_folder_blocked_by_macos_is_unknown_not_zero(self):
         with tempfile.TemporaryDirectory(dir=DOWNLOADS) as temp:
