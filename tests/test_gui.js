@@ -282,7 +282,7 @@ test('junk: a category blocked by its running tool renders disabled with the usa
     });
     vm.runInContext(`
         let scannedJunk = {};
-        ${sourceBetween('async function scanJunk(', 'function updateJunkCleanButton(')}
+        ${sourceBetween('function renderSkippedItems(', 'function updateJunkCleanButton(')}
     `, context);
     await vm.runInContext('scanJunk()', context);
 
@@ -296,4 +296,111 @@ test('junk: a category blocked by its running tool renders disabled with the usa
     assert.match(rows[2], /value="docker"[^>]*disabled/);
     assert.match(rows[2], /Revisão manual/);
     assert.equal(selectAll.checked, false);
+});
+
+test('preserved items are listed with size, reason and escaped names', () => {
+    const context = vm.createContext({});
+    vm.runInContext([
+        sourceBetween('function escapeHtml(', '\n}\n') + '\n}',
+        sourceBetween('function renderSkippedItems(', 'async function eraseSimulators('),
+        'globalThis.render = renderSkippedItems;',
+    ].join('\n'), context);
+    assert.equal(context.render({ skipped_items: [] }), '');
+    const html = context.render({
+        skipped_human: '194.00 GB',
+        skipped_items: [
+            { name: '<b>x</b>', path: '/a"b', size_human: '194.00 GB', size_known: true, reason: 'contém um aplicativo' },
+            { name: 'y', path: '/y', size_human: 'tamanho desconhecido', size_known: false, reason: 'o macOS bloqueou o acesso' },
+        ],
+    });
+    assert.ok(html.includes('194.00 GB, 1 sem tamanho conhecido'));
+    assert.ok(html.includes('contém um aplicativo') && html.includes('tamanho desconhecido'));
+    assert.ok(!html.includes('<b>x</b>') && !html.includes('/a"b'));
+});
+
+test('space map explains the unidentified space and never offers to delete', () => {
+    const context = vm.createContext({ formatDateTime: () => '23/12/2026 10:00', formatBytes: value => `${value / 1024 ** 3} GB` });
+    vm.runInContext([
+        sourceBetween('function escapeHtml(', '\n}\n') + '\n}',
+        sourceBetween('const SPACE_ACTIONS', 'function showSpaceMap('),
+        'globalThis.render = renderSpaceMap;',
+    ].join('\n'), context);
+    const html = context.render({
+        ts: 1, used_human: '242 GB', system_human: '41 GB', measured_human: '124 GB',
+        unidentified_human: '77 GB', denied: 3,
+        items: [
+            { id: 'ios_install_cache', name: 'Instalações', group_name: 'Categoria', size_human: '9 GB', folders: 1, path: '/a' },
+            { id: 'app:x', name: '<i>X</i>', group_name: 'Aplicativo', size_human: '2 GB', folders: 3, path: '/x' },
+        ],
+    });
+    assert.ok(!html.includes('A soma passa'));
+    const GB = 1024 ** 3;
+    const overlapping = context.render({ ts: 1, items: [], system_bytes: 42 * GB, measured_bytes: 246 * GB, used_bytes: 248 * GB });
+    assert.ok(overlapping.includes('A soma passa do espaço em uso em 40 GB'));
+    assert.ok(html.includes('Não identificado: 77 GB') && html.includes('3 pasta(s)'));
+    assert.ok(html.includes('data-nav="junk-panel"') && html.includes('data-nav="permissions-panel"'));
+    assert.ok(html.includes('soma de 3 pastas') && html.includes('data-path="/x"'));
+    assert.ok(!html.includes('<i>X</i>') && !/apagar|excluir/i.test(html));
+});
+
+test('one-click cleanup never includes blocked, inventory or hand-picked categories', () => {
+    const context = vm.createContext({});
+    vm.runInContext(sourceBetween('function isAutoFixable(', 'async function runCompleteScan(') + '\nglobalThis.check = isAutoFixable;', context);
+    assert.equal(context.check({ cleanable: true, blocked: false, manual_only: false }), true);
+    assert.equal(context.check({ cleanable: true, blocked: false, manual_only: true }), false);
+    assert.equal(context.check({ cleanable: true, blocked: true }), false);
+    assert.equal(context.check({ cleanable: false }), false);
+    assert.equal(source.split('isAutoFixable(scannedJunk').length - 1, 3);
+    // "Select all" must leave the hand-picked rows alone.
+    assert.ok(source.includes('.junk-checkbox:not(:disabled):not([data-manual])'));
+    assert.ok(source.includes("data.manual_only ? 'data-manual' : ''"));
+});
+
+test('watcher card explains what is missing and alerts can be muted', () => {
+    const context = vm.createContext({ formatDateTime: () => '23/12/2026 10:00' });
+    vm.runInContext([
+        sourceBetween('function escapeHtml(', '\n}\n') + '\n}',
+        sourceBetween('function renderWatchAlerts(', 'async function loadWatch('),
+        'globalThis.alerts = renderWatchAlerts; globalThis.status = renderWatchStatus;',
+    ].join('\n'), context);
+    const alerts = context.alerts({ alerts: [
+        { item_id: 'goal', name: 'Meta', title: 'Meta', detail: '', nav: '', ts: 1 },
+        { item_id: 'app:"x"', name: '<b>X</b>', title: '<b>X</b> cresceu', detail: 'd', nav: '', ts: 1 },
+    ] });
+    assert.equal(alerts.split('watch-mute').length - 1, 1);
+    assert.ok(!alerts.includes('<b>X</b>') && !alerts.includes('data-id="app:"x"'));
+
+    const off = context.status({ enabled: false, supported: false, message: 'Mova o app' });
+    assert.ok(off.includes('Desligado') && off.includes('Mova o app'));
+    const on = context.status({
+        enabled: true, supported: true, last_full: 1, overdue: true, full_disk_access: false,
+        notifications: 'denied', muted: [{ id: 'a', name: '<i>A</i>' }],
+    });
+    for (const text of ['mais de 3 dias', 'Acesso Total ao Disco', 'Notificações', 'Voltar a avisar']) {
+        assert.ok(on.includes(text), text);
+    }
+    assert.ok(!on.includes('<i>A</i>'));
+    const blocked = context.status({ enabled: true, blocked: true, last_full: 1 });
+    assert.ok(blocked.includes('Itens de Início') && !blocked.includes('Ligado.'));
+    const good = context.status({ enabled: true, last_full: 1, full_disk_access: true, notifications: 'allowed' });
+    assert.ok(!good.includes('color-warning'));
+});
+
+test('the watcher question is asked only once and never when it cannot work', async () => {
+    const calls = [];
+    const context = vm.createContext({
+        showConfirm: async () => { calls.push('ask'); return false; },
+        setWatch: async () => calls.push('on'),
+        window: { pywebview: { api: { dismiss_watch_question: async () => calls.push('dismiss') } } },
+    });
+    vm.runInContext('let watchStatus = {};\n'
+        + sourceBetween('async function askAboutWatch(', 'async function setWatch(')
+        + '\nglobalThis.ask = async status => { watchStatus = status; await askAboutWatch(); };', context);
+    for (const status of [
+        {}, { asked: true, supported: true }, { asked: false, supported: false },
+        { asked: false, supported: true, enabled: true },
+    ]) await context.ask(status);
+    assert.deepEqual(calls, []);
+    await context.ask({ asked: false, supported: true, enabled: false });
+    assert.deepEqual(calls, ['ask', 'dismiss']);
 });

@@ -6,6 +6,7 @@ import re
 import shutil
 import threading
 
+from . import brew_guard
 from .utils import run_command
 
 _PACKAGE_LOCK = threading.RLock()
@@ -275,7 +276,9 @@ def remove_dependency(manager: str, package: str) -> dict:
         "npm": [current_path, "uninstall", "--global", exact_name],
         "pip": [current_path, "uninstall", "--yes", exact_name],
     }[manager]
-    code, stdout, stderr = run_command(command, timeout=300)
+    # brew uninstall would also remove orphans the user did not pick.
+    env = {"HOMEBREW_NO_AUTOREMOVE": "1"} if manager == "brew" else None
+    code, stdout, stderr = run_command(command, timeout=300, env=env)
     if code == 0:
         with _PACKAGE_LOCK:
             state = _LAST_PACKAGES.get(manager)
@@ -292,6 +295,47 @@ def remove_dependency(manager: str, package: str) -> dict:
     }
 
 
+def _protection_notes(protected: dict[str, list[str]]) -> list[str]:
+    return [
+        f"• {formula}: usada por {', '.join(users)}" if users
+        else f"• {formula}: preservada por precaução, porque a busca por ambientes Python não conseguiu ler todas as pastas. O Acesso Total ao Disco ajuda"
+        for formula, users in sorted(protected.items())
+    ]
+
+
+def _clean_homebrew_cache(brew_path: str, envs: list[dict], complete: bool) -> list[str]:
+    """Removes downloads and old versions, except the ones an environment uses."""
+    preview = [brew_path, "cleanup", "-s", "--dry-run"]
+    # cleanup also uninstalls orphans by default; that has its own button.
+    env = {"HOMEBREW_NO_AUTOREMOVE": "1"}
+    code, stdout, stderr = run_command(preview, env=env)
+    if code != 0:
+        return [f"✗ O Homebrew não listou o que limparia, e nada foi removido: {stderr or stdout}"]
+
+    logs = []
+    protected = brew_guard.protected_formulae(brew_guard.parse_kegs(stdout), envs, complete)
+    if protected:
+        env["HOMEBREW_NO_CLEANUP_FORMULAE"] = ",".join(sorted(protected))
+        logs.append("Versões antigas preservadas:")
+        logs.extend(_protection_notes(protected))
+        code, stdout, stderr = run_command(preview, env=env)
+
+    # A brew.env file overrides these variables, so trust only what the
+    # preview shows brew would really do.
+    remaining = {formula for formula, _ in brew_guard.parse_kegs(stdout)}
+    if code != 0 or remaining & set(protected) or "autoremove" in stdout:
+        logs.append(
+            "✗ O Homebrew não aceitou a proteção, e nada foi removido. "
+            "Confira se há um arquivo brew.env com configurações próprias."
+        )
+        return logs
+
+    logs.append("Limpando downloads e versões antigas do Homebrew...")
+    code, stdout, stderr = run_command([brew_path, "cleanup", "-s"], timeout=300, env=env)
+    logs.append("✓ Downloads e versões antigas removidos." if code == 0 else f"✗ Erro na limpeza: {stderr or stdout}")
+    return logs
+
+
 def clean_homebrew(clean_orphans: bool = False, clean_cache: bool = False) -> list[str]:
     """Runs explicit Homebrew maintenance actions."""
     logs = []
@@ -299,14 +343,25 @@ def clean_homebrew(clean_orphans: bool = False, clean_cache: bool = False) -> li
     if not brew_path:
         return ["Homebrew não está instalado."]
 
+    # brew only knows its own formulae; Python environments elsewhere in the
+    # home folder break when the version they point to disappears.
+    envs, complete = brew_guard.find_python_envs(os.path.expanduser("~"))
+
     if clean_orphans:
-        logs.append("Removendo dependências órfãs do Homebrew...")
-        code, stdout, stderr = run_command([brew_path, "autoremove"])
-        logs.append("✓ Órfãos removidos com sucesso." if code == 0 else f"✗ Erro ao remover órfãos: {stderr or stdout}")
+        code, stdout, stderr = run_command([brew_path, "autoremove", "--dry-run"])
+        names = brew_guard.parse_orphans(stdout)
+        protected = brew_guard.protected_formulae([(name, None) for name in names], envs, complete)
+        if code != 0 or (not names and "autoremove" in stdout):
+            logs.append(f"✗ Não foi possível ler a lista de órfãs, e nada foi removido. {stderr}".strip())
+        elif protected:
+            logs.append("Nenhuma órfã foi removida, porque há fórmula em uso:")
+            logs.extend(_protection_notes(protected))
+        else:
+            logs.append("Removendo dependências órfãs do Homebrew...")
+            code, stdout, stderr = run_command([brew_path, "autoremove"])
+            logs.append("✓ Órfãos removidos com sucesso." if code == 0 else f"✗ Erro ao remover órfãos: {stderr or stdout}")
 
     if clean_cache:
-        logs.append("Limpando cache de downloads do Homebrew...")
-        code, stdout, stderr = run_command([brew_path, "cleanup", "-s"])
-        logs.append("✓ Cache do Homebrew limpo com sucesso." if code == 0 else f"✗ Erro ao limpar cache: {stderr or stdout}")
+        logs.extend(_clean_homebrew_cache(brew_path, envs, complete))
 
     return logs

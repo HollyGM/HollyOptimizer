@@ -41,6 +41,7 @@ FEATURE_NAMES = {
     "large_files": "Arquivos Grandes",
     "duplicates": "Duplicados",
     "uninstaller": "Desinstalador",
+    "simulators": "Simuladores do Xcode",
 }
 
 
@@ -98,6 +99,30 @@ def record_move(
         "size_bytes": max(0, int(size_bytes or 0)),
         "file_count": max(0, int(file_count or 0)),
         "restored": False,
+    }
+    with _LOCK:
+        data = _load()
+        data["moves"].append(entry)
+        _save(data)
+
+
+def record_permanent(*, feature: str, label: str, before_bytes: int, after_bytes: int) -> None:
+    """Registra uma limpeza definitiva: aparece no histórico, mas não se restaura."""
+    batch_id = uuid.uuid4().hex[:12]
+    entry = {
+        "id": uuid.uuid4().hex,
+        "ts": time.time(),
+        "feature": str(feature or ""),
+        "batch": batch_id,
+        "batch_label": str(label or "")[:80],
+        "original_path": str(label or ""),
+        "trash_path": "",
+        "size_bytes": max(0, int(before_bytes) - int(after_bytes)),
+        "before_bytes": max(0, int(before_bytes)),
+        "after_bytes": max(0, int(after_bytes)),
+        "file_count": 0,
+        "restored": False,
+        "permanent": True,
     }
     with _LOCK:
         data = _load()
@@ -167,6 +192,8 @@ def trash_accessible() -> bool:
 
 
 def _move_status(entry: dict, accessible: bool = True) -> str:
+    if entry.get("permanent"):
+        return "permanent"
     if entry.get("restored"):
         return "restored"
     if not accessible:
@@ -184,7 +211,10 @@ def _growth(scans: list) -> list:
     previous, latest = scans[-2]["categories"], scans[-1]["categories"]
     deltas = []
     for key, item in latest.items():
-        before = int(previous.get(key, {}).get("size_bytes", 0))
+        # A category measured for the first time has nothing to compare with.
+        if key not in previous:
+            continue
+        before = int(previous[key].get("size_bytes", 0))
         after = int(item.get("size_bytes", 0))
         if after > before:
             deltas.append(
@@ -225,6 +255,7 @@ def list_history(*, batch_limit: int = 40, scan_limit: int = 30) -> dict:
                 "restored": 0,
                 "gone": 0,
                 "unknown": 0,
+                "permanent": 0,
             }
             order.append(key)
         batch = batches[key]
@@ -272,7 +303,9 @@ def list_history(*, batch_limit: int = 40, scan_limit: int = 30) -> dict:
             }
         )
 
-    moved_total = sum(int(entry.get("size_bytes", 0)) for entry in data["moves"])
+    moved_total = sum(
+        int(entry.get("size_bytes", 0)) for entry in data["moves"] if not entry.get("permanent")
+    )
     return {
         "trash_accessible": accessible,
         "batches": batch_list[:batch_limit],
@@ -304,6 +337,8 @@ def restore_move(entry_id: str) -> tuple[bool, str]:
         entry = next((item for item in data["moves"] if item.get("id") == entry_id), None)
         if entry is None:
             return False, "Registro não encontrado no histórico."
+        if entry.get("permanent"):
+            return False, "Esta limpeza foi definitiva e não pode ser desfeita."
         if entry.get("restored"):
             return False, "Este item já foi restaurado."
 

@@ -145,19 +145,20 @@ def menu_junk_cleaner():
     for key, data in results.items():
         size_bytes = data["size_bytes"]
         count = data["count"]
-        if data.get("cleanable"):
+        if data.get("cleanable") and not data.get("manual_only"):
             total_size += size_bytes
             total_files += count
 
         color = Colors.WARNING if size_bytes > 0 else Colors.GREEN
         size_str = f"{color}{data['size_human']}{Colors.ENDC}"
-        name = data["name"] if data.get("cleanable") else f"{data['name']} (revisão manual)"
+        automatic = data.get("cleanable") and not data.get("manual_only")
+        name = data["name"] if automatic else f"{data['name']} (revisão manual)"
 
         print(f"{name:<25} | {count:<10} | {size_str:<19} | {data['description']}")
 
     print("-" * 80)
     print(f"{Colors.BOLD}Total Potencial de Limpeza: {Colors.WARNING}{format_size(total_size)}{Colors.ENDC} em {total_files} arquivos.")
-    print(f"{Colors.GRAY}Categorias marcadas como 'revisão manual' são apenas inventário e não serão limpas.{Colors.ENDC}")
+    print(f"{Colors.GRAY}Categorias marcadas como 'revisão manual' não serão limpas aqui; use o aplicativo.{Colors.ENDC}")
 
     if total_size > 0:
         confirm = input("\nDeseja limpar os arquivos listados? (s/N): ").strip().lower()
@@ -166,7 +167,7 @@ def menu_junk_cleaner():
             freed_total = 0
             files_deleted_total = 0
             for key in results.keys():
-                if not results[key].get("cleanable"):
+                if not results[key].get("cleanable") or results[key].get("manual_only"):
                     continue
                 result = clean_target(key)
                 freed_total += result["bytes_moved"]

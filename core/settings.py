@@ -9,6 +9,7 @@ escolhas simples, como a meta de espaço livre usada pelo aviso do Dashboard.
 import json
 import os
 import threading
+import time
 
 from .version import APP_NAME
 
@@ -17,6 +18,12 @@ _LOCK = threading.RLock()
 DEFAULTS = {
     # Abaixo deste espaço livre o Dashboard mostra o aviso de disco cheio.
     "free_space_goal_gb": 20,
+    # Se o app já perguntou se pode ligar o vigia; a pergunta é feita uma vez.
+    "watch_asked": False,
+    # Itens que o usuário pediu para o vigia não avisar: identificador -> nome.
+    "watch_muted": {},
+    # Itens que o usuário limpou pelo app: identificador -> quando.
+    "watch_solved": {},
 }
 FREE_SPACE_GOAL_MIN_GB = 1
 FREE_SPACE_GOAL_MAX_GB = 100_000
@@ -74,7 +81,37 @@ def load_settings() -> dict:
                 if key in stored:
                     data[key] = stored[key]
         data["free_space_goal_gb"] = coerce_free_space_goal(data["free_space_goal_gb"])
+        data["watch_asked"] = data["watch_asked"] is True
+        muted = data["watch_muted"] if isinstance(data["watch_muted"], dict) else {}
+        data["watch_muted"] = {str(key): str(name) for key, name in muted.items()}
+        solved = data["watch_solved"] if isinstance(data["watch_solved"], dict) else {}
+        data["watch_solved"] = {
+            str(key): ts for key, ts in solved.items() if isinstance(ts, (int, float))
+        }
         return data
+
+
+def mark_watch_solved(item_id: str) -> None:
+    """O usuário acabou de limpar este item; os avisos anteriores perdem o sentido."""
+    with _LOCK:
+        data = load_settings()
+        data["watch_solved"][str(item_id)] = time.time()
+        write_json_atomic(_settings_path(), data)
+
+
+def set_watch_asked() -> None:
+    with _LOCK:
+        write_json_atomic(_settings_path(), {**load_settings(), "watch_asked": True})
+
+
+def set_watch_muted(item_id: str, name: str, muted: bool) -> None:
+    """Liga ou desliga os avisos do vigia sobre um item."""
+    with _LOCK:
+        data = load_settings()
+        data["watch_muted"].pop(str(item_id), None)
+        if muted:
+            data["watch_muted"][str(item_id)] = str(name)
+        write_json_atomic(_settings_path(), data)
 
 
 def set_free_space_goal(value) -> dict:

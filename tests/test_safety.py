@@ -1341,7 +1341,7 @@ class OperationalSafetyTests(unittest.TestCase):
             self.assertTrue(Path(temp_dir, "com.example.agent.plist.disabled").exists())
 
     def test_inventory_only_junk_categories_are_never_cleaned(self):
-        for key in ("docker_containers", "xcode_archives", "xcode_device_support"):
+        for key in ("docker_containers", "xcode_archives", "google_drive_uploads"):
             with self.subTest(key=key):
                 self.assertFalse(junk.JUNK_TARGETS[key]["cleanable"])
                 with mock.patch.object(junk, "move_to_trash") as trash:
@@ -1843,7 +1843,11 @@ class HistoryTests(unittest.TestCase):
     def test_scan_timeline_and_growth(self):
         history.record_scan(
             free_bytes=10, total_bytes=100, cleanable_bytes=5, inventory_bytes=1,
-            categories={"a": {"name": "A", "size_bytes": 100, "cleanable": True}},
+            categories={
+                "a": {"name": "A", "size_bytes": 100, "cleanable": True},
+                # Measured and empty: growing from here is real growth.
+                "b": {"name": "B", "size_bytes": 0, "cleanable": False},
+            },
         )
         history.record_scan(
             free_bytes=20, total_bytes=100, cleanable_bytes=7, inventory_bytes=1,

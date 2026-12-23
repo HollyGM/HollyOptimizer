@@ -24,6 +24,26 @@ class BrowserMenuTests(unittest.TestCase):
             clean.assert_not_called()
 
 
+class JunkMenuTests(unittest.TestCase):
+    def test_bulk_cleanup_skips_hand_picked_and_inventory_categories(self):
+        def row(**extra):
+            return {"name": "N", "description": "", "size_bytes": 10, "size_human": "10 B",
+                    "count": 1, "cleanable": True, "manual_only": False, **extra}
+
+        results = {
+            "cache": row(),
+            "ios_install_cache": row(manual_only=True),
+            "docker": row(cleanable=False),
+        }
+        cleaned = {"bytes_moved": 10, "files_moved": 1, "errors": []}
+        with mock.patch.object(cli, "scan_junk", return_value=results), \
+             mock.patch("builtins.input", return_value="s"), \
+             mock.patch.object(cli, "clean_target", return_value=cleaned) as clean, \
+             contextlib.redirect_stdout(io.StringIO()):
+            cli.menu_junk_cleaner()
+        clean.assert_called_once_with("cache")
+
+
 class StartupMenuTests(unittest.TestCase):
     def _login_item(self):
         return {

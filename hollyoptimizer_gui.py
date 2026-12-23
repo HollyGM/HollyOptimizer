@@ -4,13 +4,30 @@ import os
 import sys
 import threading
 
-import webview
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import ai_assistant, health, history
+if __name__ == "__main__" and "--vigia" in sys.argv:
+    # Background check: leaves before the window and every cleanup module load.
+    from core import watch
+
+    raise SystemExit(watch.main())
+
+import webview
+
+from core import (
+    activity,
+    ai_assistant,
+    health,
+    history,
+    notify,
+    reveal,
+    space_map,
+    watch,
+    watch_agent,
+)
 from core import progress as operation_progress
 from core import settings as app_settings
+from core import simulators
 from core.apps import delete_leftover, scan_leftovers
 from core.browser_cleaner import (
     BROWSER_CACHE_TARGETS,
@@ -36,7 +53,11 @@ from core.memory import (
     quit_application,
 )
 from core.network import flush_dns, run_network_diagnostic
-from core.permissions import open_permission_setting, run_permissions_audit
+from core.permissions import (
+    check_full_disk_access,
+    open_permission_setting,
+    run_permissions_audit,
+)
 from core.security_audit import open_security_setting, run_security_audit
 from core.silicon import get_hardware_profile, scan_app_architectures
 from core.startup import (
@@ -97,7 +118,12 @@ def _run_heavy(operation: str, fn, *args, **kwargs):
             raise RuntimeError("Esta operação já está em andamento.")
         _ACTIVE_HEAVY_OPERATIONS.add(operation)
 
-    future = _executor.submit(fn, *args, **kwargs)
+    def work():
+        # Tells the background watcher to stay out of the way.
+        with activity.app_scan():
+            return fn(*args, **kwargs)
+
+    future = _executor.submit(work)
     def release(_future=None):
         with _OPERATION_LOCK:
             _ACTIVE_HEAVY_OPERATIONS.discard(operation)
@@ -136,7 +162,9 @@ def _record_scan_history(results: dict) -> None:
             total_bytes=usage.get("total_bytes", 0),
             cleanable_bytes=cleanable,
             inventory_bytes=inventory,
-            categories=results,
+            # A blocked folder has no known size; storing zero would later read
+            # as growth when macOS allows the access.
+            categories={key: item for key, item in results.items() if item.get("size_known", True)},
         )
     except Exception as exc:
         record_issue("history", exc, "")
@@ -191,11 +219,63 @@ class JsApi:
         _record_scan_history(results)
         return results
 
+    def erase_simulators(self) -> dict:
+        # Permanent by design: the GUI collects a dedicated confirmation first.
+        result = _run_heavy("simulators", simulators.erase_all)
+        if result.get("success"):
+            app_settings.mark_watch_solved("coresimulator")
+        return result
+
+    def scan_space(self) -> dict:
+        # Read-only map of the disk; it never makes an item eligible to clean.
+        return _run_heavy("space_map", space_map.scan_space)
+
+    def get_space_map(self) -> dict:
+        return space_map.load_space_map()
+
+    def get_watch_status(self) -> dict:
+        """Background watcher: switch, permissions, last measurement and alerts."""
+        preferences = app_settings.load_settings()
+        return {
+            **watch_agent.status(),
+            **watch.report(),
+            "asked": preferences["watch_asked"],
+            "muted": [
+                {"id": key, "name": name} for key, name in preferences["watch_muted"].items()
+            ],
+            "notifications": notify.status(),
+            "full_disk_access": check_full_disk_access(),
+        }
+
+    def set_watch(self, enabled: bool) -> tuple:
+        """Turns the background watcher on or off; remembers the user was asked."""
+        app_settings.set_watch_asked()
+        if not enabled:
+            return watch_agent.disable()
+        if not watch_agent.status()["supported"]:
+            return False, watch_agent.MOVE_MESSAGE
+        notify.request_permission()
+        return watch_agent.enable()
+
+    def dismiss_watch_question(self) -> None:
+        app_settings.set_watch_asked()
+
+    def set_watch_muted(self, item_id: str, name: str, muted: bool) -> None:
+        app_settings.set_watch_muted(item_id, name, bool(muted))
+
+    def reveal_path(self, path: str) -> tuple:
+        # Only paths listed by a scan of this session are accepted.
+        return reveal.reveal(path)
+
     def clean_junk(self, key: str) -> dict:
         # clean_target returns a structured, non-destructive failure for an
         # unknown or inventory-only category. Do not turn a stale/malformed UI
         # selection into an exception that aborts every other selected cleanup.
-        return clean_target(key)
+        with activity.app_scan():
+            result = clean_target(key)
+        if result.get("moved") and not result.get("failed"):
+            app_settings.mark_watch_solved(key)
+        return result
 
     def scan_leftovers(self) -> list:
         return _run_heavy("leftovers", scan_leftovers)
@@ -396,6 +476,9 @@ def main():
         print(f"Erro: Arquivos de interface gráfica não localizados em {html_path}")
         sys.exit(1)
 
+    notify.handle_clicks()
+    # Off the main thread: a slow launchctl must not delay the window.
+    threading.Thread(target=watch_agent.refresh, daemon=True).start()
     api = JsApi()
     webview.create_window(
         title=APP_DISPLAY_NAME,

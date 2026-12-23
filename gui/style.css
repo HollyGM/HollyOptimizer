@@ -1961,3 +1961,19 @@ th[data-sort]:hover { background: rgba(255,255,255,0.05); }
 
 .app-item-meta .app-item-usage.unused { color: var(--accent-warning); }
 .app-item-meta .app-item-usage.running { color: var(--accent-green); }
+
+/* Itens preservados pela política de segurança */
+.skipped-items { margin-top: 6px; font-size: 0.85em; color: var(--text-muted); }
+.skipped-items summary { cursor: pointer; }
+.skipped-items ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 260px; overflow-y: auto; }
+.skipped-items li { padding: 6px 0; overflow-wrap: anywhere; }
+.skipped-items li small { display: block; }
+.skipped-items li > span:last-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+
+/* Mapa do espaço */
+.space-map-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.space-map-value { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+
+/* Vigia do espaço */
+.watch-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#watch-alerts:not(:empty) { margin-bottom: 20px; }

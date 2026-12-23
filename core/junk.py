@@ -3,10 +3,14 @@ import glob
 import os
 import threading
 
+from . import reveal
 from . import usage as usage_detector
 from .browser_cleaner import BROWSER_CACHE_TARGETS
 from .diagnostics import record_issue
+from .measure import measure_tree
 from .utils import (
+    DEVICE_SUPPORT_ROOT,
+    INSTALL_CACHE_ROOT,
     clear_path_caches,
     format_size,
     get_dir_size,
@@ -15,6 +19,7 @@ from .utils import (
     measure_and_validate_tree,
     move_to_trash,
     run_command,
+    scan_refusal_reason,
     snapshot_path_identity,
 )
 from .version import APP_NAME, BUNDLE_IDENTIFIER
@@ -34,6 +39,10 @@ from .version import APP_NAME, BUNDLE_IDENTIFIER
 # "block_when_running": True additionally refuses to clean the category while
 # that tool runs — the Xcode build cache or a Homebrew download in progress
 # must not be moved from under the tool.
+# "bulk": False keeps a cleanable category out of every one-click cleanup: the
+# user has to pick it in the junk panel.
+# "advice" explains an inventory-only category once it passes
+# "advice_min_bytes".
 # "item_running_check": "app_folder" applies the same idea per item, for
 # categories whose roots live inside many different apps' data folders.
 
@@ -49,6 +58,8 @@ _XCODE = {
     "bundle_ids": ("com.apple.dt.Xcode", "com.apple.iphonesimulator"),
     "process_names": ("xcodebuild", "swift-build", "swiftc"),
 }
+
+_XCODE_DEVICES = {**_XCODE, "process_names": (*_XCODE["process_names"], "devicectl")}
 
 # Cache stores that Electron and other Chromium-based apps keep inside their
 # own folder under ~/Library/Application Support/<App>. Everything else in
@@ -138,6 +149,30 @@ JUNK_TARGETS = {
         "roots": ["~/Library/Developer/Xcode/DerivedData"],
         "cleanable": True,
         "usage": _XCODE,
+        "block_when_running": True,
+    },
+    "ios_install_cache": {
+        "name": "Instalações no iPhone/iPad",
+        "description": (
+            "Cópias que o Xcode guarda para reinstalar mais rápido os aplicativos no aparelho. "
+            "Ele as recria na próxima instalação."
+        ),
+        "roots": [INSTALL_CACHE_ROOT],
+        "cleanable": True,
+        "bulk": False,
+        "usage": _XCODE_DEVICES,
+        "block_when_running": True,
+    },
+    "xcode_device_support": {
+        "name": "Xcode: suporte a iPhone/iPad",
+        "description": (
+            "Arquivos de cada aparelho e versão do iOS já conectados. O Xcode os recria "
+            "quando o aparelho for conectado de novo."
+        ),
+        "roots": [DEVICE_SUPPORT_ROOT],
+        "cleanable": True,
+        "bulk": False,
+        "usage": _XCODE_DEVICES,
         "block_when_running": True,
     },
     "ios_software_updates": {
@@ -295,17 +330,25 @@ JUNK_TARGETS = {
     },
     "coresimulator": {
         "name": "Simuladores do Xcode",
-        "description": "Inventário para revisão manual: use 'xcrun simctl delete unavailable'.",
+        "description": (
+            "Aplicativos e dados dentro dos simuladores de iPhone e iPad. Apagar é definitivo "
+            "e não passa pela Lixeira."
+        ),
         "roots": ["~/Library/Developer/CoreSimulator/Devices"],
         "cleanable": False,
         "usage": _XCODE,
     },
-    "xcode_device_support": {
-        "name": "Xcode iOS DeviceSupport",
-        "description": "Inventário para revisão manual: remova versões antigas pelo Xcode ou Finder.",
-        "roots": ["~/Library/Developer/Xcode/iOS DeviceSupport"],
+    "google_drive_uploads": {
+        "name": "Google Drive: envios em andamento",
+        "description": "Arquivos que o Google Drive separou para enviar à nuvem. O app só mede esta pasta.",
+        "roots": ["~/Library/Containers/com.google.drivefs.fpext/Data/tmp/*/push_temp"],
         "cleanable": False,
-        "usage": _XCODE,
+        "usage": {"app_names": ("Google Drive",), "bundle_ids": ("com.google.drivefs",)},
+        "advice_min_bytes": 5 * 1024 ** 3,
+        "advice": (
+            "O Google Drive guarda aqui arquivos a caminho da nuvem. Abra o ícone dele na "
+            "barra de menus e veja se há envios pendentes ou com erro. Não apague pelo Finder."
+        ),
     },
     "xcode_archives": {
         "name": "Xcode Archives",
@@ -370,6 +413,29 @@ def _expand_roots(target: dict) -> list[str]:
         else:
             resolved.append(expanded)
     return [path for path in resolved if os.path.isdir(path)]
+
+
+def _roots_blocked(target: dict) -> bool:
+    """Whether macOS denied access to any root, so the measured size is not the whole."""
+    for entry in target["roots"]:
+        expanded = os.path.expanduser(entry)
+        base = expanded
+        while any(ch in base for ch in "*?["):
+            base = os.path.dirname(base)
+        folders = [base]
+        if base != expanded:
+            # glob() silently drops the matches macOS does not let us open.
+            wildcard = expanded[len(base):].strip(os.sep).split(os.sep)[0]
+            folders += glob.glob(os.path.join(base, wildcard))
+        for folder in folders:
+            try:
+                with os.scandir(folder):
+                    pass
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+    return False
 
 
 def _browser_managed_roots() -> set[str]:
@@ -462,6 +528,49 @@ def _measure_informative(item_path: str) -> int:
     return os.path.getsize(item_path)
 
 
+# What the interface says about an item that was left alone, by reason code.
+_REFUSAL_TEXT = {
+    "app": "contém um aplicativo",
+    "package": "contém um pacote do macOS, que não pode ser separado",
+    "link": "contém um atalho para outro lugar",
+    "other_user": "pertence a outro usuário ou ao sistema",
+    "cloud": "é gerenciado por um serviço de nuvem",
+    "denied": "o macOS bloqueou o acesso",
+    "changed": "mudou durante a varredura",
+    "own_data": "são dados do próprio HollyOptimizer",
+    "policy": "está em uma área protegida",
+}
+
+
+def _refusal_code(exc: BaseException) -> str:
+    if isinstance(exc, PermissionError):
+        return "denied"
+    if isinstance(exc, FileNotFoundError):
+        return "changed"
+    return getattr(exc, "reason", "policy")
+
+
+def _skipped_item(item_path: str, code: str) -> dict:
+    """Describes an item left alone: name, real size and the reason."""
+    size = measure_tree(item_path)
+    known = size.bytes > 0 or not (size.denied or code == "cloud")
+    if not known:
+        human = "tamanho desconhecido"
+    elif size.denied:
+        human = f"ao menos {format_size(size.bytes)}"
+    else:
+        human = format_size(size.bytes)
+    return {
+        "name": os.path.basename(item_path),
+        "path": item_path,
+        "size_bytes": size.bytes,
+        "size_human": human,
+        "size_known": known,
+        "reason_code": code,
+        "reason": _REFUSAL_TEXT.get(code, _REFUSAL_TEXT["policy"]),
+    }
+
+
 def _scan_target_items(
     target: dict,
     usage_snapshot: dict | None = None,
@@ -480,12 +589,19 @@ def _scan_target_items(
         "identities": {},
         "skipped": 0,
         "skipped_bytes": 0,
+        "skipped_items": [],
         "deferred": 0,
         "deferred_bytes": 0,
         "delegated": 0,
         "running_bytes": 0,
         "running_apps": set(),
     }
+
+    def skip(path: str, code: str) -> None:
+        item = _skipped_item(path, code)
+        stats["skipped"] += 1
+        stats["skipped_bytes"] += item["size_bytes"]
+        stats["skipped_items"].append(item)
 
     for root in _expand_roots(target):
         # Inventory-only categories are measured whole: they are never removed,
@@ -525,8 +641,7 @@ def _scan_target_items(
                     continue
 
                 if _is_own_data(item_path):
-                    stats["skipped"] += 1
-                    stats["skipped_bytes"] += _measure_informative(item_path)
+                    skip(item_path, "own_data")
                     continue
 
                 if item_filter and not item_filter(item_path):
@@ -540,16 +655,16 @@ def _scan_target_items(
                     stats["running_bytes"] += _measure_informative(item_path)
                     continue
 
-                if not is_safe_scan_candidate(
+                refusal = scan_refusal_reason(
                     item_path, require_user_owned=require_user_owned
-                ) or not is_safe_to_delete(item_path):
+                )
+                if refusal or not is_safe_to_delete(item_path):
                     # Previously these vanished with no trace. A cache folder
                     # whose bundle id ends in a package-like suffix (.app,
                     # .service) is treated as a document package by macOS and
                     # was silently skipped, so the reported total quietly
                     # understated the disk.
-                    stats["skipped"] += 1
-                    stats["skipped_bytes"] += _measure_informative(item_path)
+                    skip(item_path, refusal or "policy")
                     continue
 
                 # Validate every descendant in the same traversal that measures
@@ -567,8 +682,9 @@ def _scan_target_items(
                 stats["identities"][os.path.realpath(item_path)] = identity
             except (PermissionError, FileNotFoundError, OSError, ValueError) as exc:
                 record_issue("junk", exc, item_path)
-                stats["skipped"] += 1
+                skip(item_path, _refusal_code(exc))
 
+    stats["skipped_items"].sort(key=lambda item: item["size_bytes"], reverse=True)
     return stats
 
 
@@ -603,10 +719,14 @@ def _time_machine_snapshots() -> dict:
         "path": "/",
         "size_bytes": 0,
         "size_human": "—",
+        "size_known": True,
+        "manual_only": False,
+        "advice": "",
         "count": len(snapshots),
         "cleanable": False,
         "skipped": 0,
         "skipped_bytes": 0,
+        "skipped_items": [],
         "deferred": 0,
         "deferred_bytes": 0,
         "deferred_hint": "",
@@ -673,6 +793,16 @@ def scan_junk() -> dict:
                 "analise de novo para limpar esta categoria."
             )
 
+        partial = _roots_blocked(target)
+        size_known = stats["size"] > 0 or not partial
+        size_human = format_size(stats["size"])
+        if partial:
+            size_human = f"ao menos {size_human}" if size_known else "tamanho desconhecido"
+            record_issue("junk", PermissionError(1, "Operation not permitted"), target["roots"][0])
+        advice = ""
+        if stats["size"] >= target.get("advice_min_bytes", float("inf")):
+            advice = target["advice"]
+
         # Inventory-only categories never feed the cleaning snapshot.
         scan_snapshot[key] = stats["identities"] if cleanable else {}
 
@@ -682,12 +812,16 @@ def scan_junk() -> dict:
             "path": roots[0] if roots else os.path.expanduser(target["roots"][0]),
             "roots": roots,
             "size_bytes": stats["size"],
-            "size_human": format_size(stats["size"]),
+            "size_human": size_human,
+            "size_known": size_known,
             "count": stats["count"],
             "cleanable": cleanable,
+            "manual_only": cleanable and not target.get("bulk", True),
+            "advice": advice,
             "skipped": stats["skipped"],
             "skipped_bytes": stats["skipped_bytes"],
             "skipped_human": format_size(stats["skipped_bytes"]),
+            "skipped_items": stats["skipped_items"],
             "deferred": stats["deferred"] + len(stats["running_apps"]),
             "deferred_bytes": stats["deferred_bytes"] + stats["running_bytes"],
             "deferred_hint": _deferred_hint(stats),
@@ -696,6 +830,8 @@ def scan_junk() -> dict:
             "blocked": blocked,
             "blocked_hint": blocked_hint,
         }
+
+        reveal.register(item["path"] for item in stats["skipped_items"])
 
     results["time_machine_snapshots"] = _time_machine_snapshots()
     scan_snapshot["time_machine_snapshots"] = {}

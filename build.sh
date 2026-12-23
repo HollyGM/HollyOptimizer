@@ -138,7 +138,12 @@ else
         echo "❌ Release sem assinatura foi bloqueada."
         exit 1
     fi
-    echo "⚠️  CODESIGN_IDENTITY não definido; bundle permanece com assinatura ad-hoc para desenvolvimento."
+    if [ -n "${LOCAL_CODESIGN_IDENTITY:-}" ]; then
+        echo "🔐 Aplicando assinatura local fixa, para uso neste Mac..."
+        tools/sign_local.sh "$APP_PATH" "$LOCAL_CODESIGN_IDENTITY" entitlements.plist
+    else
+        echo "⚠️  CODESIGN_IDENTITY não definido; bundle permanece com assinatura ad-hoc para desenvolvimento."
+    fi
 fi
 
 echo ""
