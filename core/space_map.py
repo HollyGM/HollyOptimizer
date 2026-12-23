@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from . import progress, reveal
 from .diagnostics import record_issue
-from .measure import Measurement, measure_tree
+from .measure import Measurement, measure_tree, settle
 from .settings import data_dir, read_json, write_json_atomic
 from .utils import format_size, get_disk_usage, read_plist, run_command
 
@@ -64,9 +64,12 @@ PERSONAL_FOLDERS = {
 }
 # Pastas da Biblioteca em que cada subpasta pertence a um aplicativo.
 APP_PARENTS = ("Containers", "Group Containers", "Application Support", "Caches")
+# Simuladores, vozes, traduções e modelos que o macOS baixa sozinho. Ficam no
+# volume de dados, fora do que ``system_volumes_bytes`` soma.
+DOWNLOADED_BY_MACOS = "/System/Volumes/Data/System"
 SYSTEM_ROOTS = (
     "/Applications", "/Library", "/private/var", "/private/tmp", "/opt", "/usr/local",
-    "/Users/Shared",
+    "/Users/Shared", DOWNLOADED_BY_MACOS,
 )
 SYSTEM_NAMES = {
     "/Applications": "Aplicativos instalados",
@@ -76,6 +79,7 @@ SYSTEM_NAMES = {
     "/opt": "Homebrew e ferramentas do Terminal",
     "/usr/local": "Ferramentas em /usr/local",
     "/Users/Shared": "Pasta compartilhada entre usuários",
+    DOWNLOADED_BY_MACOS: "Recursos baixados pelo macOS",
 }
 GROUP_NAMES = {
     "category": "Categoria conhecida", "app": "Aplicativo", "personal": "Pasta pessoal",
@@ -220,17 +224,19 @@ def measure_items(
         if item.id in results:
             continue
         total = Measurement()
+        groups: dict = {}
         for root in item.roots:
             part = measure_tree(
-                root, skip=claimed, seen=seen, should_stop=should_stop, recursive=item.recursive
+                root, skip=claimed, seen=seen, groups=groups, should_stop=should_stop,
+                recursive=item.recursive,
             )
             total = Measurement(
                 total.bytes + part.bytes, total.files + part.files,
-                total.denied + part.denied, part.complete,
+                total.denied + part.denied, part.complete, total.freeable + part.freeable,
             )
             if not part.complete:
                 return results
-        results[item.id] = total
+        results[item.id] = total._replace(freeable=total.freeable + settle(groups))
         if on_item is not None:
             on_item(index, item)
     return results
@@ -259,7 +265,12 @@ def system_volumes_bytes() -> int | None:
 
 
 def unidentified_bytes(used: int, system: int, measured: int) -> int:
-    """Cópias que dividem blocos no disco podem somar mais que o usado; o mínimo é zero."""
+    """
+    O que sobra da conta; nunca negativo.
+
+    Cópias alteradas depois de criadas dividem só parte dos blocos, e o macOS não
+    diz com quem: elas ainda podem somar um pouco mais que o usado.
+    """
     return max(0, used - system - measured)
 
 
@@ -295,6 +306,8 @@ def summarize(items: list[Item], measured: dict[str, Measurement]) -> dict:
             "group_name": GROUP_NAMES[item.group], "path": item.roots[0],
             "folders": len(item.roots), "size_bytes": measured[item.id].bytes,
             "size_human": format_size(measured[item.id].bytes),
+            "freeable_bytes": measured[item.id].freeable,
+            "freeable_human": format_size(measured[item.id].freeable),
             "denied": measured[item.id].denied,
         }
         for item in items

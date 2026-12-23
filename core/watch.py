@@ -90,7 +90,8 @@ def _describe(items, measured: dict) -> dict:
     return {
         item.id: {
             "name": item.name, "group": item.group,
-            "bytes": measured[item.id].bytes, "denied": measured[item.id].denied,
+            "bytes": measured[item.id].bytes, "freeable": measured[item.id].freeable,
+            "denied": measured[item.id].denied,
         }
         for item in items if item.id in measured
     }

@@ -334,6 +334,10 @@ test('space map explains the unidentified space and never offers to delete', () 
         ],
     });
     assert.ok(!html.includes('A soma passa'));
+    const withCopies = context.render({ ts: 1, items: [{ id: 'x', name: 'X', group_name: 'G', path: '/x', folders: 1, size_human: '9 GB', freeable_human: '<1 GB' }] });
+    assert.ok(withCopies.includes('libera &lt;1 GB'));
+    const macos = context.render({ ts: 1, items: [{ id: 'system:/System/Volumes/Data/System', name: 'M', group_name: 'G', path: '/x', folders: 1, size_human: '9 GB', freeable_human: '9 GB' }] });
+    assert.ok(macos.includes('não apague') && !macos.includes('libera 9 GB'));
     const GB = 1024 ** 3;
     const overlapping = context.render({ ts: 1, items: [], system_bytes: 42 * GB, measured_bytes: 246 * GB, used_bytes: 248 * GB });
     assert.ok(overlapping.includes('A soma passa do espaço em uso em 40 GB'));

@@ -17,8 +17,11 @@ T0 = 1_800_000_000
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def item(size_gb, name="X", group="app", denied=0):
-    return {"name": name, "group": group, "bytes": int(size_gb * GB), "denied": denied}
+def item(size_gb, name="X", group="app", denied=0, freeable=None):
+    return {
+        "name": name, "group": group, "bytes": int(size_gb * GB), "denied": denied,
+        "freeable": int((size_gb if freeable is None else freeable) * GB),
+    }
 
 
 class RulesTests(unittest.TestCase):
@@ -54,6 +57,30 @@ class RulesTests(unittest.TestCase):
         )[0]
         self.assertIn("Fotos cresceu 24.00 GB desde", alert["title"])
         self.assertIn("28.00 GB", alert["title"])
+
+    def test_copies_that_free_nothing_do_not_warn(self):
+        items = {"google_drive_uploads": item(78, "Drive", "category", freeable=1)}
+        self.assertEqual(self._measure(0, items), [])
+
+    def test_size_warning_uses_what_would_be_freed(self):
+        self._measure(0, {"coresimulator": item(40, "Simuladores", "category", freeable=12)})
+        self.assertEqual(self.state["alerts"][0]["title"], "Simuladores ocupa 12.00 GB.")
+
+    def test_making_or_deleting_a_copy_is_not_growth(self):
+        for day, (size, freeable) in enumerate([(30, 30), (30, 0), (30, 30), (45, 30)]):
+            self.assertEqual(self._measure(day, {"app:x": item(size, freeable=freeable)}), [])
+        self.assertEqual(self._measure(5, {"app:x": item(45, freeable=45)}), ["app:x"])
+
+    def test_reference_from_the_previous_version_is_accepted(self):
+        self._measure(0, {"app:x": item(30)})
+        del self.state["references"]["full"]["app:x"]["freeable"]
+        self.assertEqual(self._measure(1, {"app:x": item(31)}), [])
+        self.assertEqual(self._measure(2, {"app:x": item(41)}), ["app:x"])
+
+    def test_warning_goes_away_when_the_item_frees_nothing(self):
+        self._measure(0, {"coresimulator": item(12, group="category")})
+        self._measure(1, {"coresimulator": item(12, group="category", freeable=0)})
+        self.assertEqual(self.state["alerts"], [])
 
     def test_reference_follows_an_item_that_shrinks(self):
         self._measure(0, {"app:x": item(30)})
@@ -237,7 +264,8 @@ class RunTests(unittest.TestCase):
 
         def measure(root, **kwargs):
             calls.append(root)
-            return Measurement(int(sizes[root] * GB), 1, 0, root not in interrupted)
+            size = int(sizes[root] * GB)
+            return Measurement(size, 1, 0, root not in interrupted, size)
 
         return mock.patch.object(space_map, "measure_tree", side_effect=measure), calls
 
@@ -285,7 +313,7 @@ class RunTests(unittest.TestCase):
         def measure(root, **kwargs):
             if root == "/b":
                 raise Killed
-            return Measurement(GB, 1, 0, True)
+            return Measurement(GB, 1, 0, True, GB)
 
         low = {"total_bytes": 500 * GB, "free_bytes": 5 * GB}
         with mock.patch.object(watch, "get_disk_usage", return_value=low), \

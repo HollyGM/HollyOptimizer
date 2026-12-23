@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/HollyGM/HollyOptimizer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HollyGM/HollyOptimizer/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="CHANGELOG.md"><img alt="Versão 0.9.0, build 22" src="https://img.shields.io/badge/vers%C3%A3o-0.9.0%20%C2%B7%20build%2022-56d28e"></a>
+  <a href="CHANGELOG.md"><img alt="Versão 0.9.1, build 23" src="https://img.shields.io/badge/vers%C3%A3o-0.9.1%20%C2%B7%20build%2023-56d28e"></a>
   <img alt="macOS 12+" src="https://img.shields.io/badge/macOS-12%2B-111827?logo=apple">
   <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-nativo-16a34a?logo=apple">
   <img alt="Python 3.12+" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
@@ -24,7 +24,7 @@
 
 O **HollyOptimizer** é um utilitário desktop para diagnosticar o Mac, localizar desperdício de espaço e executar correções seguras. O projeto combina Python, PyWebView, HTML, CSS e JavaScript e foi otimizado para Apple Silicon, sem abandonar a compatibilidade de desenvolvimento com Macs Intel.
 
-> A versão atual é **0.9.0 (build 22)**. O aplicativo foi validado em um MacBook com chip Apple M5. O código é específico do macOS; Windows e Linux poderão receber implementações próprias no futuro, mas ainda não são suportados.
+> A versão atual é **0.9.1 (build 23)**. O aplicativo foi validado em um MacBook com chip Apple M5. O código é específico do macOS; Windows e Linux poderão receber implementações próprias no futuro, mas ainda não são suportados.
 
 ## Recursos
 
@@ -80,7 +80,7 @@ Leia [SECURITY.md](SECURITY.md) antes de relatar uma possível vulnerabilidade.
 
 ## Requisitos
 
-- macOS 12 ou posterior para o código-fonte; o aplicativo compilado pode exigir uma versão mais recente, calculada no build (o build 22 gerado localmente exige macOS 27 ou posterior — veja [Gerar o aplicativo](#gerar-o-aplicativo));
+- macOS 12 ou posterior para o código-fonte; o aplicativo compilado pode exigir uma versão mais recente, calculada no build (o build 23 gerado localmente exige macOS 27 ou posterior — veja [Gerar o aplicativo](#gerar-o-aplicativo));
 - Python 3.12 ou posterior para desenvolvimento;
 - dependências fixadas em [`requirements.txt`](requirements.txt);
 - Node.js para validar e testar a interface (o CI usa a versão 22);

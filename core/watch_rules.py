@@ -51,6 +51,11 @@ def new_state(now: float) -> dict:
     }
 
 
+def _freeable(item: dict) -> int:
+    """O que o item devolve ao disco. Cópias que dividem blocos não contam."""
+    return min(item["bytes"], item.get("freeable", item["bytes"]))
+
+
 def _elapsed(now: float, since: float) -> float:
     """Tempo decorrido; um relógio que voltou no tempo conta como prazo vencido."""
     return now - since if since <= now else float("inf")
@@ -125,7 +130,7 @@ def drop_solved(state: dict, items: dict, *, access: bool, only=None, unknown=()
             # Bloqueado parece vazio, mas não foi resolvido.
             continue
         else:
-            size = item["bytes"]
+            size = _freeable(item)
         if size < ITEM_BYTES or size <= alert["bytes"] - ITEM_BYTES:
             _drop_alert(state, key)
 
@@ -157,20 +162,21 @@ def evaluate(
     alerted = set(state["alerted"])
     unseen = set(state["unseen"])
     gone = {
-        key: {"name": "", "group": "", "bytes": 0, "denied": 0}
+        key: {"name": "", "group": "", "bytes": 0, "freeable": 0, "denied": 0}
         for key in references
         if key not in items and key != UNIDENTIFIED and key not in unknown
     }
     for key, item in {**items, **gone}.items():
         size, denied = item["bytes"], item["denied"]
-        current = {"bytes": size, "denied": denied, "ts": now}
+        real = _freeable(item)
+        current = {"bytes": size, "freeable": real, "denied": denied, "ts": now}
         if size < REARM_BYTES and not denied:
             alerted.discard(key)
         old = references.get(key)
         if old is None and same_layout and key not in unseen:
             # Não existia na medição anterior: cresceu a partir do zero.
             old = references[key] = {
-                "bytes": 0, "denied": 0, "ts": state["last_full"] or now,
+                "bytes": 0, "freeable": 0, "denied": 0, "ts": state["last_full"] or now,
             }
         unseen.discard(key)
         if old is None or (old["denied"] and not denied):
@@ -180,6 +186,12 @@ def evaluate(
             if denied <= old["denied"]:
                 references[key] = current
             continue
+        else:
+            # Fazer ou apagar uma cópia muda o que é liberável, não o ocupado. A
+            # referência acompanha essa parte, e só o resto conta como crescimento.
+            old["freeable"] = max(
+                min(old.get("freeable", real), real), real - (size - old["bytes"])
+            )
         if key in muted:
             references[key] = current
             alerted.add(key)
@@ -189,19 +201,22 @@ def evaluate(
 
         nav = "junk-panel" if key in ACTIONABLE else ""
         name = item["name"]
-        if references[key] is old and size - old["bytes"] >= ITEM_BYTES:
+        grown = 0
+        if references[key] is old:
+            grown = real - old["freeable"]
+        if grown >= ITEM_BYTES:
             title = (
-                f"{name} cresceu {format_size(size - old['bytes'])} desde {_day(old['ts'])} "
-                f"e ocupa {format_size(size)}."
+                f"{name} cresceu {format_size(grown)} desde {_day(old['ts'])} "
+                f"e ocupa {format_size(real)}."
             )
-        elif nav and size >= ITEM_BYTES and key not in alerted:
-            title = f"{name} ocupa {format_size(size)}."
+        elif nav and real >= ITEM_BYTES and key not in alerted:
+            title = f"{name} ocupa {format_size(real)}."
         else:
             continue
         references[key] = current
         alerted.add(key)
         alerts.append(_add_alert(
-            state, now=now, item_id=key, name=name, title=title, nav=nav, size=size,
+            state, now=now, item_id=key, name=name, title=title, nav=nav, size=real,
             detail=(
                 "O app tem uma limpeza ou orientação para este item." if nav else
                 "Este item aparece no Mapa do espaço. O que apagar depende do próprio aplicativo."
